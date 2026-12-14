@@ -192,7 +192,8 @@ Each step is also a plain function in `optopro/fnirs/processing.py`, the block a
 in `block.py` and the GLM in `glm.py` beside it, usable without the class; so are the
 conversions, `optical_density` and `concentrations`, and `fill_samples`, the fill of
 `interpolate_samples` on samples of your choosing. These three, and the quality measures
-with their thresholds, also take plain numpy arrays, time first, in `optopro.fnirs.arrays`.
+with their thresholds, also take plain numpy arrays, time first, in `optopro.fnirs.arrays`;
+so does `cardiac_band`, the heartbeat band estimated per recording, to pass to SCI and PSP.
 
 ## EEG: EEGPro
 

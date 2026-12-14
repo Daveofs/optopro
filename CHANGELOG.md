@@ -25,6 +25,12 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   filtered once, then windowed), but the windows start at the first sample, so the first is
   measured rather than copied from the second. Values move by a few thousandths; on the
   tutorial recording no channel's verdict changes. SNR, CV and cardiac power are unchanged.
+- `cardiac_band(od, fs, use)` in `arrays`: the cardiac band of one recording, estimated from
+  every usable channel's pulse (flattened spectrum, harmonic guard, Gaussian peak fits, the
+  median across channels, at least `min_bandwidth_hz` = 0.3 Hz wide, the 0.5-2.5 Hz band as
+  fallback), with per-channel fits and the settings in `CARDIAC_BAND`. To pass to SCI and
+  PSP as `band`; the pipeline's steps keep the fixed 0.5-2.5 Hz. Ported from the optolytics
+  platform, bit-identical there.
 
 ## 0.2.0
 

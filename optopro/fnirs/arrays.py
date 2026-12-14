@@ -12,6 +12,7 @@ import numpy as np
 from scipy.signal import butter, detrend, fftconvolve, sosfiltfilt, welch
 
 from ..numerics import scholkmann_dpf
+from .cardiac_band import CARDIAC_BAND, CardiacBand, ChannelFit, cardiac_band  # noqa: F401
 
 PRAHL = Path(__file__).resolve().parents[1] / "_cedalion" / "data" / "prahl_absorption_spectrum.tsv"
 
