@@ -3,6 +3,17 @@
 What changed in each release of optopro. The newest first; versions as on PyPI
 (`pip install optopro==0.1.0`), each tagged in git (`v0.1.0`).
 
+## Unreleased
+
+- `fill_samples(amp, bad)`: the fill of `interpolate_samples`, on the samples the caller marks,
+  for a platform that decides channels itself. `interpolate_samples` uses it; same result.
+- `optical_density(amp)`: as `cedalion.nirs.int2od`, but samples at or below zero or missing
+  become NaN and are left out of the mean, instead of stopping. fNIRSPro's `od` uses it (it
+  still requires usable samples first); same result.
+- `concentrations(od, distances, age)`: as `cedalion.nirs.od2conc`, from each channel's
+  source-detector distance instead of the optode positions. fNIRSPro's `conc` uses it with
+  the distances from `geo3d`; same result.
+
 ## 0.2.0
 
 - `crop(start_s, end_s)`, a step on amp: keeps a stretch of the recording, its other

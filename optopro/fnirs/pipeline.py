@@ -42,8 +42,10 @@ from .processing import (
     cardiac_power,
     cardiac_prune,
     coefficient_of_variation,
+    concentrations,
     cv_prune,
     interpolate_samples,
+    optical_density,
     pairs_text,
     peak_spectral_power,
     psp_prune,
@@ -121,7 +123,7 @@ class fNIRSPro(Pipeline):
     @property
     def od(self) -> xr.DataArray:
         """Optical density, computed from amp: the logarithm of its change, -log(amp /
-        its mean over time) (cedalion.nirs.int2od), so amp must have no missing samples and
+        its mean over time) (optical_density), so amp must have no missing samples and
         none at or below zero (see interpolate)."""
         if self._od is None:
             require_usable(
@@ -129,7 +131,7 @@ class fNIRSPro(Pipeline):
                 "Optical density (a logarithm) cannot take "
                 "missing samples or samples at or below zero",
             )
-            self._od = cedalion.nirs.int2od(self.amp)
+            self._od = optical_density(self.amp)
         return self._od
 
     @od.setter
@@ -145,10 +147,11 @@ class fNIRSPro(Pipeline):
     @property
     def conc(self) -> xr.DataArray:
         """HbO/HbR concentrations, computed from od (modified Beer-Lambert law,
-        cedalion.nirs.od2conc): Prahl's extinction spectrum, and the differential pathlength
+        concentrations): Prahl's extinction spectrum, and the differential pathlength
         factor from the subject's age (scholkmann_dpf, params.subject_age)."""
         if self._conc is None:
-            self._conc = cedalion.nirs.od2conc(self.od, self.geo3d, self.dpf, spectrum="prahl")
+            distances = cedalion.nirs.channel_distances(self.od, self.geo3d)
+            self._conc = concentrations(self.od, distances, self.params.subject_age)
         return self._conc
 
     @conc.setter
@@ -175,12 +178,12 @@ class fNIRSPro(Pipeline):
 
     def _conversions(self) -> dict:
         return {
-            "od": ("optical density", detail("cedalion.nirs.int2od", "cedalion")),
+            "od": ("optical density", detail("optopro.optical_density", "optopro")),
             "conc": (
                 "concentrations",
                 detail(
-                    "cedalion.nirs.od2conc",
-                    "cedalion",
+                    "optopro.concentrations (Prahl spectrum from cedalion)",
+                    ["optopro", "cedalion"],
                     spectrum="prahl",
                     dpf=f"scholkmann_dpf(age={self.params.subject_age})",
                 ),

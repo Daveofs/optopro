@@ -542,3 +542,37 @@ def test_glm_shapes(tapping):
     )
     with pytest.raises(ValueError, match="shape: one of"):
         tapping.copy().glm(["Tap left"], shape="boxcar")
+
+
+def test_od_and_conc_match_cedalion():
+    """optical_density and concentrations give cedalion's int2od and od2conc exactly, on a
+    recording without unusable samples."""
+    from optopro import concentrations, optical_density
+    from optopro._cedalion import nirs
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
+    o.interpolate()
+    plain = lambda a: a.pint.dequantify().values  # noqa: E731
+    np.testing.assert_allclose(plain(optical_density(o.amp)), plain(nirs.int2od(o.amp)))
+    od = nirs.int2od(o.amp)
+    conc = concentrations(od, nirs.channel_distances(od, o.geo3d), 30)
+    np.testing.assert_allclose(plain(conc), plain(nirs.od2conc(od, o.geo3d, o.dpf)))
+
+
+def test_unusable_samples():
+    """optical_density makes samples at or below zero NaN instead of stopping;
+    fill_samples fills marked samples and leaves a series with no usable sample alone."""
+    import xarray as xr
+
+    from optopro import fill_samples, optical_density
+
+    amp = xr.DataArray(
+        [[[1.0, 2.0, -1.0, 4.0]], [[np.nan] * 4]],
+        dims=("channel", "wavelength", "time"),
+        coords={"channel": ["S1D1", "S1D2"], "wavelength": [760.0], "time": [0.0, 1, 2, 3]},
+        attrs={"units": "V"},
+    ).pint.quantify()
+    od = optical_density(amp).pint.dequantify().values
+    assert np.isnan(od[0, 0, 2]) and np.isclose(od[0, 0, 0], -np.log(1 / (7 / 3)))
+    filled = fill_samples(amp, amp.isnull() | (amp.pint.dequantify() <= 0)).pint.dequantify()
+    assert filled.values[0, 0, 2] == 3.0 and np.isnan(filled.values[1]).all()

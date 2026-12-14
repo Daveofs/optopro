@@ -189,7 +189,9 @@ scr.plot_response("SL16DL15", "Tap right", compare=glm)   # both curves and both
 | `o.export_responses(path, task)` | `plot_response` for every channel, as a PDF |
 
 Each step is also a plain function in `optopro/fnirs/processing.py`, the block average
-in `block.py` and the GLM in `glm.py` beside it, usable without the class.
+in `block.py` and the GLM in `glm.py` beside it, usable without the class; so are the
+conversions, `optical_density` and `concentrations`, and `fill_samples`, the fill of
+`interpolate_samples` on samples of your choosing.
 
 ## EEG: EEGPro
 

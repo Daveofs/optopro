@@ -19,7 +19,9 @@ import optopro._cedalion.sigproc.frequency  # noqa: F401  (makes cedalion.sigpro
 from optopro._cedalion import units
 from optopro._cedalion.dataclasses.recording import Recording
 
-from ..numerics import longest_nan_run
+import optopro._cedalion.xrutils as xrutils
+
+from ..numerics import longest_nan_run, scholkmann_dpf
 from ..constants import IMU_SIGNALS, MOTION_WINDOWS
 
 
@@ -127,23 +129,71 @@ def interpolate_samples(
         too_long | nothing | (bad.mean(axis=2).max(axis=1) > max_fraction)
     ]
     keep = ~np.isin(data.channel.values, dropped)
-    values, bad = values[keep], bad[keep]
-
-    time = data.time.values
-    for ci, wi in zip(*np.nonzero(bad.any(axis=2))):
-        good = ~bad[ci, wi]
-        values[ci, wi, bad[ci, wi]] = np.interp(time[bad[ci, wi]], time[good], values[ci, wi, good])
+    kept = data.isel(channel=keep)
+    bad = kept.copy(data=bad[keep])
 
     kinds = " or ".join(
         kind for kind, on in [("missing", nan), ("at or below zero", negative)] if on
     )
-    filled = data.channel.values[keep][bad.any(axis=(1, 2))]
+    filled = kept.channel.values[bad.values.any(axis=(1, 2))]
     print(
         f"dropped {listed(dropped)}, with samples {kinds} for longer than "
         f"{max_gap_s:g} s at a stretch or in more than {max_fraction:.0%} of the recording; "
         f"interpolated {int(bad.sum())} sample(s) in {listed(filled)}"
     )
-    return data.isel(channel=keep).copy(data=values).transpose(*amp.dims).pint.quantify(unit)
+    return fill_samples(kept.pint.quantify(unit), bad).transpose(*amp.dims)
+
+
+def fill_samples(amp: xr.DataArray, bad: xr.DataArray) -> xr.DataArray:
+    """amp with the samples `bad` marks interpolated linearly in time from the usable
+    ones around them (at the recording's ends, the nearest one).
+
+    Which samples are bad, and which channels are worth filling at all, is the caller's
+    rule: interpolate_samples's, or a platform's own channel decisions. A series with no
+    usable sample is left as it is, since there is no line to draw.
+    """
+    unit = amp.pint.units
+    data = amp.pint.dequantify()
+    values = data.values.copy()
+    at = data.get_axis_num("time")
+    series = np.moveaxis(values, at, -1)  # a view: filling it fills values
+    marks = np.moveaxis(bad.transpose(*data.dims).values, at, -1)
+    time = data.time.values
+    for index in zip(*np.nonzero(marks.any(-1) & ~marks.all(-1))):
+        out, good = marks[index], ~marks[index]
+        series[index][out] = np.interp(time[out], time[good], series[index][good])
+    return data.copy(data=values).pint.quantify(unit)
+
+
+def optical_density(amp: xr.DataArray) -> xr.DataArray:
+    """-ln(amp / its mean over time), per channel and wavelength, as cedalion.nirs.int2od.
+
+    Samples a logarithm cannot take, missing or at or below zero, become NaN and are left
+    out of the mean, where int2od stops: a platform may keep channels it has excluded in
+    the same array. To keep such samples, interpolate them first (interpolate_samples).
+    """
+    usable = amp.where(amp > 0)
+    return -np.log(usable / usable.mean("time"))
+
+
+def concentrations(od: xr.DataArray, distances: xr.DataArray, age: float) -> xr.DataArray:
+    """HbO and HbR concentration changes (µM) from optical density, by the modified
+    Beer-Lambert law, as cedalion.nirs.od2conc: Prahl's extinction spectrum, inverted
+    (pseudoinverse), over each wavelength's path, the source-detector distance times the
+    differential pathlength factor for the subject's age (scholkmann_dpf).
+
+    distances: each channel's source-detector distance, over `channel`, with a length
+    unit; cedalion.nirs.channel_distances gives them from the optode positions.
+    """
+    wavelength = od.wavelength
+    dpf = xr.DataArray(
+        scholkmann_dpf(wavelength.values, age), dims="wavelength", coords={"wavelength": wavelength}
+    )
+    inverse = xrutils.pinv(cedalion.nirs.get_extinction_coefficients("prahl", wavelength))
+    conc = xr.dot(inverse, od / (distances.pint.to("mm") * dpf), dim=["wavelength"])
+    # xr.dot drops the time axis's units
+    conc = conc.pint.to("micromolar").pint.quantify({"time": od.time.attrs["units"]})
+    return conc.rename("concentration")
 
 
 def listed(channels) -> str:
