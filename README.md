@@ -191,7 +191,8 @@ scr.plot_response("SL16DL15", "Tap right", compare=glm)   # both curves and both
 Each step is also a plain function in `optopro/fnirs/processing.py`, the block average
 in `block.py` and the GLM in `glm.py` beside it, usable without the class; so are the
 conversions, `optical_density` and `concentrations`, and `fill_samples`, the fill of
-`interpolate_samples` on samples of your choosing.
+`interpolate_samples` on samples of your choosing. These three also take plain numpy arrays,
+time first, in `optopro.fnirs.arrays`.
 
 ## EEG: EEGPro
 

@@ -576,3 +576,23 @@ def test_unusable_samples():
     assert np.isnan(od[0, 0, 2]) and np.isclose(od[0, 0, 0], -np.log(1 / (7 / 3)))
     filled = fill_samples(amp, amp.isnull() | (amp.pint.dequantify() <= 0)).pint.dequantify()
     assert filled.values[0, 0, 2] == 3.0 and np.isnan(filled.values[1]).all()
+
+
+def test_arrays_on_plain_numpy():
+    """The same maths without labels or units, on (time, series) arrays as a platform
+    keeps them; concentrations gives back the changes the Beer-Lambert law was run on."""
+    from optopro import scholkmann_dpf
+    from optopro._cedalion import nirs
+    from optopro.fnirs import arrays
+
+    values = np.array([[1.0, np.nan], [2.0, np.nan], [-1.0, np.nan], [4.0, np.nan]])
+    filled = arrays.fill_samples(values, ~(values > 0), np.arange(4.0))
+    assert filled[2, 0] == 3.0 and np.isnan(filled[:, 1]).all()
+    od = arrays.optical_density(values)
+    assert np.isnan(od[2, 0]) and np.isclose(od[0, 0], -np.log(1 / (7 / 3)))
+
+    wavelengths, hb = [760.0, 850.0], np.array([[1.0, -0.5], [2.0, 0.3]])  # (time, HbO/HbR), µM
+    extinction = nirs.get_extinction_coefficients("prahl", wavelengths).pint.dequantify().values
+    od = hb * 1e-6 @ extinction * 30 * scholkmann_dpf(wavelengths, 25)
+    hbo, hbr = arrays.concentrations(od, wavelengths, 30, 25)
+    np.testing.assert_allclose(np.stack([hbo, hbr], axis=-1), hb)

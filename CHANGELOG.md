@@ -13,6 +13,9 @@ What changed in each release of optopro. The newest first; versions as on PyPI
 - `concentrations(od, distances, age)`: as `cedalion.nirs.od2conc`, from each channel's
   source-detector distance instead of the optode positions. fNIRSPro's `conc` uses it with
   the distances from `geo3d`; same result.
+- `optopro.fnirs.arrays`: the same three on plain numpy arrays (time first, distances in mm,
+  concentrations in µM), for a platform that keeps recordings in its own arrays. The three
+  above wrap them; same result.
 
 ## 0.2.0
 

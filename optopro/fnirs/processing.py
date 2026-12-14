@@ -19,9 +19,8 @@ import optopro._cedalion.sigproc.frequency  # noqa: F401  (makes cedalion.sigpro
 from optopro._cedalion import units
 from optopro._cedalion.dataclasses.recording import Recording
 
-import optopro._cedalion.xrutils as xrutils
-
-from ..numerics import longest_nan_run, scholkmann_dpf
+from . import arrays
+from ..numerics import longest_nan_run
 from ..constants import IMU_SIGNALS, MOTION_WINDOWS
 
 
@@ -150,19 +149,12 @@ def fill_samples(amp: xr.DataArray, bad: xr.DataArray) -> xr.DataArray:
 
     Which samples are bad, and which channels are worth filling at all, is the caller's
     rule: interpolate_samples's, or a platform's own channel decisions. A series with no
-    usable sample is left as it is, since there is no line to draw.
+    usable sample is left as it is, since there is no line to draw. On plain arrays:
+    arrays.fill_samples.
     """
-    unit = amp.pint.units
-    data = amp.pint.dequantify()
-    values = data.values.copy()
-    at = data.get_axis_num("time")
-    series = np.moveaxis(values, at, -1)  # a view: filling it fills values
-    marks = np.moveaxis(bad.transpose(*data.dims).values, at, -1)
-    time = data.time.values
-    for index in zip(*np.nonzero(marks.any(-1) & ~marks.all(-1))):
-        out, good = marks[index], ~marks[index]
-        series[index][out] = np.interp(time[out], time[good], series[index][good])
-    return data.copy(data=values).pint.quantify(unit)
+    data = amp.pint.dequantify().transpose("time", ...)
+    values = arrays.fill_samples(data.values, bad.transpose(*data.dims).values, data.time.values)
+    return data.copy(data=values).transpose(*amp.dims).pint.quantify(amp.pint.units)
 
 
 def optical_density(amp: xr.DataArray) -> xr.DataArray:
@@ -171,9 +163,11 @@ def optical_density(amp: xr.DataArray) -> xr.DataArray:
     Samples a logarithm cannot take, missing or at or below zero, become NaN and are left
     out of the mean, where int2od stops: a platform may keep channels it has excluded in
     the same array. To keep such samples, interpolate them first (interpolate_samples).
+    On plain arrays: arrays.optical_density.
     """
-    usable = amp.where(amp > 0)
-    return -np.log(usable / usable.mean("time"))
+    data = amp.transpose("time", ...)
+    od = units.Quantity(arrays.optical_density(data.pint.magnitude), "dimensionless")
+    return data.copy(data=od).drop_attrs(deep=False).transpose(*amp.dims)
 
 
 def concentrations(od: xr.DataArray, distances: xr.DataArray, age: float) -> xr.DataArray:
@@ -184,16 +178,19 @@ def concentrations(od: xr.DataArray, distances: xr.DataArray, age: float) -> xr.
 
     distances: each channel's source-detector distance, over `channel`, with a length
     unit; cedalion.nirs.channel_distances gives them from the optode positions.
+    On plain arrays: arrays.concentrations.
     """
-    wavelength = od.wavelength
-    dpf = xr.DataArray(
-        scholkmann_dpf(wavelength.values, age), dims="wavelength", coords={"wavelength": wavelength}
+    data = od.pint.dequantify().transpose("time", "channel", "wavelength")
+    mm = distances.pint.to("mm").pint.dequantify().sel(channel=data.channel).values
+    hbo, hbr = arrays.concentrations(data.values, data.wavelength.values, mm, age)
+    conc = xr.DataArray(
+        np.stack([hbo, hbr]),
+        dims=("chromo", "time", "channel"),
+        coords={"chromo": ["HbO", "HbR"], **data.drop_vars("wavelength").coords},
+        name="concentration",
+        attrs={"units": "micromolar"},
     )
-    inverse = xrutils.pinv(cedalion.nirs.get_extinction_coefficients("prahl", wavelength))
-    conc = xr.dot(inverse, od / (distances.pint.to("mm") * dpf), dim=["wavelength"])
-    # xr.dot drops the time axis's units
-    conc = conc.pint.to("micromolar").pint.quantify({"time": od.time.attrs["units"]})
-    return conc.rename("concentration")
+    return conc.transpose("chromo", "channel", "time").pint.quantify()
 
 
 def listed(channels) -> str:
