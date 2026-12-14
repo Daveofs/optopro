@@ -645,3 +645,24 @@ def test_extinction_as_cedalion():
     np.testing.assert_array_equal(arrays.extinction(wavelengths), theirs)
     with pytest.raises(ValueError, match="1200"):
         arrays.extinction([760.0, 1200.0])
+
+
+def test_sanity_on_plain_numpy():
+    """Flat reads the detrended spread (a channel that only drifts is flat), unusable
+    is missing or no light, and the interpolation limits are strict."""
+    from optopro.fnirs import arrays
+
+    t = np.arange(1000) / 10.0
+    drift = 2.0 + 0.01 * t  # no signal of its own, only a slow drift
+    live = 2.0 + 0.1 * np.sin(2 * np.pi * 1.2 * t)
+    mean, std, cv = arrays.flatness(np.column_stack([drift, live, np.zeros_like(t)]))
+    assert list(arrays.flat(std, cv)) == [True, False, True]  # zero: no spread at all
+    assert cv[2] == np.inf and mean[2] == 0
+
+    values = live.copy()
+    values[10:13] = [np.nan, 0.0, -1.0]
+    values[50] = np.nan
+    starts, lengths = arrays.runs(arrays.unusable(values))
+    assert list(starts) == [10, 50] and list(lengths) == [3, 1]
+    assert list(arrays.interpolable([0.99, 1.0, 0.5], [0.01, 0.01, 0.05])) == [True, False, False]
+    assert np.array_equal(arrays.subtract_background(values, 0.5), values - 0.5, equal_nan=True)

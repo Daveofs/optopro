@@ -75,7 +75,7 @@ def backlight_correct(rec: Recording, amp: xr.DataArray | None = None) -> xr.Dat
         f"subtracted the backlight reference on all {amp.sizes['channel']} channels; "
         f"{int(negative.sum())} of them read a negative one most of the time"
     )
-    corrected = amp - reference
+    corrected = arrays.subtract_background(amp, reference)
     dark = corrected.pint.dequantify() <= 0
     if bool(dark.any()):
         channels = dark.channel.values[dark.any(["wavelength", "time"]).values]
@@ -91,8 +91,8 @@ def interpolate_samples(
     amp: xr.DataArray,
     nan: bool = True,
     negative: bool = True,
-    max_gap_s: float = 1.0,
-    max_fraction: float = 0.05,
+    max_gap_s: float = arrays.SANITY["max_gap_s"],
+    max_fraction: float = arrays.SANITY["max_fraction"],
 ) -> xr.DataArray:
     """Amplitude with its unusable samples interpolated, and the channels where they
     are too many or last too long dropped.
@@ -101,8 +101,8 @@ def interpolate_samples(
     optical density, a logarithm, cannot take; e.g. dropouts, or where the light
     falls below a subtracted backlight. A channel is dropped, on every wavelength since
     the later steps need them as a set, when at its worst wavelength one stretch lasts
-    longer than `max_gap_s` seconds or the unusable samples are more than
-    `max_fraction` of it: measured in time and share, so the rule reads the same at any
+    `max_gap_s` seconds or more or the unusable samples are `max_fraction` of it or
+    more (arrays.interpolable): measured in time and share, so the rule reads the same at any
     sampling rate. The rest are interpolated linearly in time from their usable
     neighbours (at the recording's ends, the nearest one), so they stay positive.
     """
@@ -121,11 +121,11 @@ def interpolate_samples(
             for ci in range(bad.shape[0])
         ]
     )
-    too_long = longest / sampling_hz(data.time) > max_gap_s
+    worth = arrays.interpolable(
+        longest / sampling_hz(data.time), bad.mean(axis=2).max(axis=1), max_gap_s, max_fraction
+    )
     nothing = bad.all(axis=2).any(axis=1)  # no usable sample to interpolate from
-    dropped = data.channel.values[
-        too_long | nothing | (bad.mean(axis=2).max(axis=1) > max_fraction)
-    ]
+    dropped = data.channel.values[~worth | nothing]
     keep = ~np.isin(data.channel.values, dropped)
     kept = data.isel(channel=keep)
     bad = kept.copy(data=bad[keep])
@@ -135,8 +135,8 @@ def interpolate_samples(
     )
     filled = kept.channel.values[bad.values.any(axis=(1, 2))]
     print(
-        f"dropped {listed(dropped)}, with samples {kinds} for longer than "
-        f"{max_gap_s:g} s at a stretch or in more than {max_fraction:.0%} of the recording; "
+        f"dropped {listed(dropped)}, with samples {kinds} for {max_gap_s:g} s or more "
+        f"at a stretch or in {max_fraction:.0%} of the recording or more; "
         f"interpolated {int(bad.sum())} sample(s) in {listed(filled)}"
     )
     return fill_samples(kept.pint.quantify(unit), bad).transpose(*amp.dims)
@@ -444,11 +444,13 @@ def judged(bad: xr.DataArray, seconds: float, max_fraction: float) -> pd.DataFra
     )
 
 
-def flat_channels(amp: xr.DataArray, min_cv: float) -> xr.DataArray:
-    """(channel) True where the intensity is flat, no light measured: a coefficient of
-    variation over the whole recording below `min_cv` at any wavelength (cv's `flat`)."""
-    raw = amp.pint.dequantify()
-    return (raw.std("time") / np.abs(raw.mean("time")) < min_cv).any("wavelength")
+def flat_channels(amp: xr.DataArray, min_cv: float = arrays.SANITY["flat_cv"]) -> xr.DataArray:
+    """(channel) True where the intensity is flat, no light measured, at any wavelength:
+    no spread, or a coefficient of variation of the detrended signal over the whole
+    recording below `min_cv` (arrays.flatness, arrays.flat)."""
+    raw = amp.pint.dequantify().transpose("time", "channel", "wavelength")
+    _, std, cv = arrays.flatness(raw.values)
+    return xr.DataArray(arrays.flat(std, cv, min_cv).any(axis=1), coords={"channel": raw.channel})
 
 
 def motion_windows(od: xr.DataArray) -> xr.DataArray:
@@ -506,7 +508,7 @@ def cv_prune(
     max_cv: float = 0.15,
     window_length=30 * units.s,
     max_fraction: float = 0.3,
-    min_cv: float = 0.001,
+    min_cv: float = arrays.SANITY["flat_cv"],
 ) -> xr.DataArray:
     """Amplitude without the unstable and the flat channels: a coefficient of variation
     (coefficient_of_variation) above `max_cv` in more than `max_fraction` of the windows,

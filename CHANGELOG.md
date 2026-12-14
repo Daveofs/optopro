@@ -31,6 +31,13 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   fallback), with per-channel fits and the settings in `CARDIAC_BAND`. To pass to SCI and
   PSP as `band`; the pipeline's steps keep the fixed 0.5-2.5 Hz. Ported from the optolytics
   platform, bit-identical there.
+- The sanity checks in `arrays` too: `flatness` (mean, std, and the CV of the detrended
+  signal), `flat`, `unusable` (missing, or at or below zero), `runs`, `interpolable`, with
+  the defaults in `SANITY`; and `subtract_background`, which `backlight_correct` uses.
+- `flat_channels` (so `cv_prune`'s flat rule) judges the detrended CV, so a channel that
+  only drifts counts as flat; and `interpolate_samples` drops a channel at the limits too
+  (an unusable stretch of exactly `max_gap_s`, or exactly `max_fraction` unusable), as the
+  platform always did. No change on the tutorial recording.
 
 ## 0.2.0
 

@@ -77,6 +77,82 @@ def concentrations(od: np.ndarray, wavelengths, distances_mm, age: float):
     return conc[..., 0], conc[..., 1]
 
 
+# --- sanity -------------------------------------------------------------------------
+
+SANITY = {"flat_cv": 0.001, "max_gap_s": 1.0, "max_fraction": 0.05}
+"""Default limits. Flat: a detrended spread under 0.1% of the channel's level (healthy
+raw channels sit at 0.01-0.1, a dead one jittering around its offset below 1e-5).
+Interpolable: every unusable stretch shorter than 1 s and under 5% of the recording
+unusable, both strict."""
+
+
+def subtract_background(values, background):
+    """Light with the background (ambient light, read with the source off) subtracted,
+    sample by sample: ambient light changes when a door opens or a screen flickers,
+    which a constant would miss. Plain arithmetic, so numpy and labelled arrays alike.
+    Where the background is as bright as a channel's light the difference reaches zero
+    or below: those samples are `unusable`, to fill or to drop the channel by."""
+    return values - background
+
+
+def unusable(values) -> np.ndarray:
+    """True where a sample cannot be used: missing, or at or below zero (no light, which
+    optical density, a logarithm, cannot take)."""
+    values = np.asarray(values, dtype=float)
+    return np.isnan(values) | (values <= 0)
+
+
+def runs(marks) -> tuple[np.ndarray, np.ndarray]:
+    """Start index and length of each stretch of consecutive True in a 1-D array."""
+    padded = np.concatenate(([False], np.asarray(marks, dtype=bool), [False]))
+    edges = np.flatnonzero(padded[1:] != padded[:-1])
+    return edges[0::2], edges[1::2] - edges[0::2]
+
+
+def flatness(values) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """values (time, ...) -> mean, std and coefficient of variation, each (...), over the
+    measured (not missing) samples. The CV is of the linearly detrended signal, so a
+    channel that only drifts still reads as flat; missing samples take the mean for the
+    detrend only. A zero mean or nothing measured: CV inf (a dead channel, not a flat
+    one), mean and std 0."""
+    values = np.asarray(values, dtype=float)
+    series = values.reshape(len(values), -1).T
+    out = np.zeros((3, len(series)))
+    for i, signal in enumerate(series):
+        missing = np.isnan(signal)
+        finite = signal[~missing]
+        mean = float(np.mean(finite)) if finite.size else 0.0
+        std = float(np.std(finite)) if finite.size else 0.0
+        cv = float("inf")
+        if mean != 0:
+            # scipy's detrend raises spurious FPU flags at some lengths (np.ones(2737));
+            # ignored here, and the result checked instead
+            with np.errstate(all="ignore"):
+                detrended = detrend(np.where(missing, mean, signal))
+            if not np.all(np.isfinite(detrended)):
+                raise ValueError("detrend produced non-finite values")
+            cv = abs(float(np.std(detrended)) / mean)
+        out[:, i] = mean, std, cv
+    return tuple(o.reshape(values.shape[1:]) for o in out)
+
+
+def flat(std, cv, min_cv: float = SANITY["flat_cv"]) -> np.ndarray:
+    """True where a channel has no signal of its own: no spread at all, or a CV (from
+    `flatness`) under `min_cv`."""
+    return (np.asarray(std) == 0) | (np.asarray(cv) < min_cv)
+
+
+def interpolable(
+    longest_s,
+    share,
+    max_gap_s: float = SANITY["max_gap_s"],
+    max_fraction: float = SANITY["max_fraction"],
+) -> np.ndarray:
+    """True where a channel's unusable samples are worth filling: its longest unusable
+    stretch (seconds) and their share of the recording both under the limits."""
+    return (np.asarray(longest_s) < max_gap_s) & (np.asarray(share) < max_fraction)
+
+
 # --- quality ------------------------------------------------------------------------
 
 THRESHOLDS = {"sci": 0.7, "psp": 0.05, "snr": 20.0, "cv": 0.15, "cardiac": 0.1}

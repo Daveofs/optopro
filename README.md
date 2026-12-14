@@ -193,7 +193,8 @@ in `block.py` and the GLM in `glm.py` beside it, usable without the class; so ar
 conversions, `optical_density` and `concentrations`, and `fill_samples`, the fill of
 `interpolate_samples` on samples of your choosing. These three, and the quality measures
 with their thresholds, also take plain numpy arrays, time first, in `optopro.fnirs.arrays`;
-so does `cardiac_band`, the heartbeat band estimated per recording, to pass to SCI and PSP.
+so do `cardiac_band`, the heartbeat band estimated per recording, to pass to SCI and PSP,
+and the sanity checks (`flatness`, `unusable`, `interpolable`) with their limits in `SANITY`.
 
 ## EEG: EEGPro
 

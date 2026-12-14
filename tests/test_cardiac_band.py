@@ -1,8 +1,5 @@
 """The cardiac band estimate, on synthetic optical density (ported with the estimator
-from the optolytics platform, where it matched v1 to 1e-10).
-
-Written with Claude Code (optopro integration, phase 2b).
-"""
+from the optolytics platform, where it matched v1 to 1e-10)."""
 
 import numpy as np
 import pytest
