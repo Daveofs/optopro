@@ -23,6 +23,7 @@ from ..plots.figures import plot_compare, plot_compare_many, plot_stage
 from ..regions import activation_by_region, assign, by_region
 from ..statistics import channel_tests, estimate_tests
 from ..steps import detail
+from .arrays import MAX_FRACTION, THRESHOLDS
 from .block import BLOCK_AVERAGE, block_average, block_durations, block_means, task_response
 from .glm import (
     GLMModel,
@@ -260,7 +261,10 @@ class fNIRSPro(Pipeline):
 
     @step("amp", "optopro.signal_to_noise (mean / std per window)", "optopro")
     def snr(
-        self, threshold: float = 20, window_length=10 * units.s, max_fraction: float = 0.3
+        self,
+        threshold: float = THRESHOLDS["snr"],
+        window_length=10 * units.s,
+        max_fraction: float = MAX_FRACTION,
     ) -> "fNIRSPro":
         """Drop the channels whose signal-to-noise ratio is below `threshold` in more than
         `max_fraction` of the windows, each `window_length` long, at any wavelength (see
@@ -270,9 +274,9 @@ class fNIRSPro(Pipeline):
     @step("amp", "optopro.coefficient_of_variation (scipy.signal.detrend)", ["optopro", "scipy"])
     def cv(
         self,
-        threshold: float = 0.15,
+        threshold: float = THRESHOLDS["cv"],
         window_length=30 * units.s,
-        max_fraction: float = 0.3,
+        max_fraction: float = MAX_FRACTION,
         flat: float = 0.001,
     ) -> "fNIRSPro":
         """Drop the channels whose baseline is unstable, a coefficient of variation above
@@ -281,17 +285,17 @@ class fNIRSPro(Pipeline):
         return cv_prune(self.amp, threshold, window_length, max_fraction, flat)
 
     @step("amp", "optopro.cardiac_power (scipy.signal.welch)", ["optopro", "scipy"])
-    def cardiac(self, threshold: float = 0.1, band=(0.5, 2.5)) -> "fNIRSPro":
+    def cardiac(self, threshold: float = THRESHOLDS["cardiac"], band=(0.5, 2.5)) -> "fNIRSPro":
         """Drop the channels with too weak a heartbeat: less than `threshold` of their
         power in `band` (Hz), at any wavelength (see quality)."""
         return cardiac_prune(self.amp, threshold, band)
 
-    @step("amp", lambda a: f"cedalion.sigproc.quality.sci, {pairs_text(a['pairs'])}", "cedalion")
+    @step("amp", lambda a: f"optopro.scalp_coupling, {pairs_text(a['pairs'])}", "optopro")
     def sci(
         self,
-        threshold: float = 0.7,
+        threshold: float = THRESHOLDS["sci"],
         window_length=5 * units.s,
-        max_fraction: float = 0.3,
+        max_fraction: float = MAX_FRACTION,
         pairs="mean",
     ) -> "fNIRSPro":
         """Drop the badly scalp-coupled channels: those whose scalp coupling index is at
@@ -304,11 +308,11 @@ class fNIRSPro(Pipeline):
         """
         return sci_prune(self.amp, window_length, threshold, max_fraction, pairs)
 
-    @step("amp", lambda a: f"cedalion.sigproc.quality.psp, {pairs_text(a['pairs'])}", "cedalion")
+    @step("amp", lambda a: f"optopro.peak_spectral_power, {pairs_text(a['pairs'])}", "optopro")
     def psp(
         self,
-        threshold: float = 0.05,
-        max_fraction: float = 0.3,
+        threshold: float = THRESHOLDS["psp"],
+        max_fraction: float = MAX_FRACTION,
         window_length=5 * units.s,
         pairs="mean",
     ) -> "fNIRSPro":

@@ -15,7 +15,16 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   the distances from `geo3d`; same result.
 - `optopro.fnirs.arrays`: the same three on plain numpy arrays (time first, distances in mm,
   concentrations in µM), for a platform that keeps recordings in its own arrays. The three
-  above wrap them; same result.
+  above wrap them; same result. `extinction(wavelengths)` there reads Prahl's table itself,
+  so arrays needs nothing of cedalion; cedalion's numbers exactly.
+- The quality measures there too: `scalp_coupling`, `peak_spectral_power`, `signal_to_noise`,
+  `coefficient_of_variation`, `cardiac_power`, with the rule (`failing`, `fails`) and the
+  default `THRESHOLDS` and `MAX_FRACTION` the pipeline's steps take theirs from. SCI and PSP
+  take a `band`, so a platform can pass one estimated per recording.
+- SCI and PSP are optopro's own now, no longer cedalion's: the same maths (the recording
+  filtered once, then windowed), but the windows start at the first sample, so the first is
+  measured rather than copied from the second. Values move by a few thousandths; on the
+  tutorial recording no channel's verdict changes. SNR, CV and cardiac power are unchanged.
 
 ## 0.2.0
 

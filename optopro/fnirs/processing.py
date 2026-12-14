@@ -10,7 +10,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 from scipy.optimize import nnls
-from scipy.signal import detrend, welch
 
 from optopro import _cedalion as cedalion
 import optopro._cedalion.nirs  # noqa: F401  (makes cedalion.nirs reachable)
@@ -251,29 +250,50 @@ def pairs_text(pairs) -> str:
     return f"{float(pairs[0]):g}-{float(pairs[1]):g} nm pair"
 
 
-def _over_pairs(measure, amp: xr.DataArray, window_length, pairs) -> xr.DataArray:
-    """`measure` (cedalion's sci or psp, which compare two wavelengths) per channel and
-    window: the mean of the wavelength pairs, the worst pair ("min"), the best ("max"),
-    or the one pair `pairs` names.
+def _seconds(window_length) -> float:
+    return (
+        float(window_length.to(units.s).magnitude)
+        if hasattr(window_length, "to")
+        else float(window_length)
+    )
 
-    The first window holds a single finite sample, so cedalion 25.1 leaves it at inf
-    (SCI, a division by a standard deviation of zero: always passes) or meaningless
-    (PSP); its development version takes the second window's value, and so does this.
-    """
+
+def _plain(amp: xr.DataArray):
+    """amp as (time, channel, wavelength) values and its sampling rate."""
+    data = amp.pint.dequantify().transpose("time", "channel", "wavelength")
+    return data, sampling_hz(data.time)
+
+
+def _starts(amp: xr.DataArray, window_length, min_samples: int = 1) -> np.ndarray:
+    """Each window's start time (s), as arrays.windows cuts them."""
+    time = amp.time.values
+    width = arrays.window_width(sampling_hz(amp.time), _seconds(window_length), min_samples)
+    count = len(time) // width
+    return time[:1] if count < 2 else time[: count * width : width]
+
+
+def _over_pairs(measure, amp: xr.DataArray, window_length, pairs) -> xr.DataArray:
+    """`measure` (arrays.scalp_coupling or peak_spectral_power, which compare two
+    wavelengths) per channel and window: the mean of the wavelength pairs, the worst
+    pair ("min"), the best ("max"), or the one pair `pairs` names."""
+    data, fs = _plain(amp)
+    starts = _starts(amp, window_length)
     per_pair = [
-        _first_as_second(measure(amp.sel(wavelength=list(pair)), window_length, 0)[0])
-        for pair in _chosen_pairs(amp, pairs)
+        xr.DataArray(
+            measure(
+                data.sel(wavelength=first).values,
+                data.sel(wavelength=second).values,
+                fs,
+                _seconds(window_length),
+            ).T,
+            dims=("channel", "time"),
+            coords={"channel": amp.channel.values, "time": starts},
+        )
+        for first, second in _chosen_pairs(amp, pairs)
     ]
     if not isinstance(pairs, str):
         return per_pair[0]
     return getattr(xr.concat(per_pair, dim="pair"), pairs)("pair", skipna=False)
-
-
-def _first_as_second(per_window: xr.DataArray) -> xr.DataArray:
-    if per_window.sizes["time"] > 1:
-        per_window = per_window.copy()
-        per_window[{"time": 0}] = per_window[{"time": 1}].values
-    return per_window
 
 
 def scalp_coupling(amp: xr.DataArray, window_length=5 * units.s, pairs="mean") -> xr.DataArray:
@@ -281,44 +301,25 @@ def scalp_coupling(amp: xr.DataArray, window_length=5 * units.s, pairs="mean") -
 
     A well-coupled channel carries the same heartbeat at every wavelength, so the
     wavelengths' cardiac bands correlate. The index is a correlation between a
-    *pair* of wavelengths (cedalion.sigproc.quality.sci): passing three wavelengths
-    at once would not raise, but the statistic stops being a correlation. So it is
-    computed for every pair and combined: their mean (pairs="mean"); the worst pair
-    (pairs="min"), stricter, since one noisy wavelength then decides, in OptoHive
-    recordings usually 735 nm; or the best pair (pairs="max"), the most lenient: a
-    channel passes if any two wavelengths carry the heartbeat alike. Or one pair
-    alone, e.g. pairs=(810, 850). Missing samples would break the correlation, so amp
-    must have none (see interpolate_samples). `time` is each window's start.
+    *pair* of wavelengths (arrays.scalp_coupling): passing three wavelengths at once
+    would not make it one. So it is computed for every pair and combined: their mean
+    (pairs="mean"); the worst pair (pairs="min"), stricter, since one noisy wavelength
+    then decides, in OptoHive recordings usually 735 nm; or the best pair
+    (pairs="max"), the most lenient: a channel passes if any two wavelengths carry the
+    heartbeat alike. Or one pair alone, e.g. pairs=(810, 850). Missing samples would
+    break the correlation, so amp must have none (see interpolate_samples). `time` is
+    each window's start.
     """
     require_usable(
         amp, "The scalp coupling index (SCI) cannot take missing samples", negative=False
     )
-    return _over_pairs(cedalion.sigproc.quality.sci, amp, window_length, pairs)
-
-
-def _windows(amp: xr.DataArray, window_length, min_samples: int = 1):
-    """amp's values as (channel, wavelength, window, sample) in whole windows of
-    `window_length`, and each window's start time. A recording shorter than two windows
-    is one window, the whole of it, so a pass-rate rule still has something to judge."""
-    data = amp.pint.dequantify().transpose("channel", "wavelength", "time")
-    seconds = (
-        float(window_length.to(units.s).magnitude)
-        if hasattr(window_length, "to")
-        else float(window_length)
-    )
-    width = max(int(round(seconds * sampling_hz(data.time))), min_samples)
-    count = data.sizes["time"] // width
-    if count < 2:
-        return data.values[:, :, None, :], data.time.values[:1]
-    return (
-        data.values[..., : count * width].reshape(*data.shape[:2], count, width),
-        data.time.values[: count * width : width],
-    )
+    return _over_pairs(arrays.scalp_coupling, amp, window_length, pairs)
 
 
 def _per_window(amp: xr.DataArray, values, starts) -> xr.DataArray:
+    """(window, channel, wavelength) values as (channel, wavelength, time)."""
     return xr.DataArray(
-        values,
+        np.moveaxis(values, 0, -1),
         dims=("channel", "wavelength", "time"),
         coords={"channel": amp.channel.values, "wavelength": amp.wavelength.values, "time": starts},
     )
@@ -331,11 +332,9 @@ def signal_to_noise(amp: xr.DataArray, window_length=10 * units.s) -> xr.DataArr
     Per window rather than over the whole recording, where Homer's rule of thumb of 2
     passes almost anything: snr() asks for 20 in most windows.
     """
-    values, starts = _windows(amp, window_length)
-    std = values.std(axis=-1)
-    return _per_window(
-        amp, np.divide(values.mean(axis=-1), std, out=np.zeros_like(std), where=std > 0), starts
-    )
+    data, fs = _plain(amp)
+    values = arrays.signal_to_noise(data.values, fs, _seconds(window_length))
+    return _per_window(amp, values, _starts(amp, window_length))
 
 
 def coefficient_of_variation(amp: xr.DataArray, window_length=30 * units.s) -> xr.DataArray:
@@ -343,12 +342,9 @@ def coefficient_of_variation(amp: xr.DataArray, window_length=30 * units.s) -> x
     of the linearly detrended intensity in the window over the intensity's mean,
     (channel, wavelength, time). 30 s windows, longer than the cardiac measures', since
     it judges the baseline, not the heartbeat (as the platform's quality.cv)."""
-    data = amp.pint.dequantify().transpose("channel", "wavelength", "time")
-    mean = data.values.mean(axis=-1)
-    values, starts = _windows(
-        data.copy(data=detrend(data.values, axis=-1)).pint.quantify(), window_length, min_samples=64
-    )
-    return _per_window(amp, values.std(axis=-1) / np.abs(mean)[..., None], starts)
+    data, fs = _plain(amp)
+    values = arrays.coefficient_of_variation(data.values, fs, _seconds(window_length))
+    return _per_window(amp, values, _starts(amp, window_length, min_samples=64))
 
 
 def cardiac_power(amp: xr.DataArray, band=(0.5, 2.5), window_length=None) -> xr.DataArray:
@@ -360,18 +356,15 @@ def cardiac_power(amp: xr.DataArray, band=(0.5, 2.5), window_length=None) -> xr.
     window_length: per window instead, (channel, wavelength, time), time each window's
         start; where the heartbeat fades (the cardiac step judges the whole recording).
     """
-    data = amp.pint.dequantify().transpose("channel", "wavelength", "time")
-    fs = sampling_hz(data.time)
-    values, starts = (data.values, None) if window_length is None else _windows(amp, window_length)
-    freqs, power = welch(values, fs=fs, nperseg=min(values.shape[-1], int(4 * fs)), axis=-1)
-    inside = (freqs >= band[0]) & (freqs <= band[1])
-    share = power[..., inside].sum(-1) / power.sum(-1)
-    if starts is not None:
-        return _per_window(amp, share, starts)
+    data, fs = _plain(amp)
+    seconds = None if window_length is None else _seconds(window_length)
+    share = arrays.cardiac_power(data.values, fs, band, seconds)
+    if seconds is not None:
+        return _per_window(amp, share, _starts(amp, window_length))
     return xr.DataArray(
         share,
         dims=("channel", "wavelength"),
-        coords={"channel": data.channel.values, "wavelength": data.wavelength.values},
+        coords={"channel": amp.channel.values, "wavelength": amp.wavelength.values},
     )
 
 
@@ -379,15 +372,15 @@ def peak_spectral_power(amp: xr.DataArray, window_length=5 * units.s, pairs="mea
     """Each channel's peak spectral power per window, as (channel, time).
 
     How strong the heartbeat shared between two wavelengths is (Pollonini et al.
-    2016; cedalion.sigproc.quality.psp): the peak of the power spectrum of their
-    cross-correlation in the cardiac band. Pollonini's cut-off is 0.1. Like
+    2016; arrays.peak_spectral_power): the peak of the power spectrum of their
+    cross-correlation in the cardiac band. The cut-off is 0.05 on this scale. Like
     scalp_coupling it compares a pair of wavelengths, so it is computed for every
     pair and combined the same way (pairs="mean", "min", "max" or one pair such as
-    (810, 850)); like it, it needs amp
-    without missing samples. `time` is each window's start.
+    (810, 850)); like it, it needs amp without missing samples. `time` is each
+    window's start.
     """
     require_usable(amp, "The peak spectral power (PSP) cannot take missing samples", negative=False)
-    return _over_pairs(cedalion.sigproc.quality.psp, amp, window_length, pairs)
+    return _over_pairs(arrays.peak_spectral_power, amp, window_length, pairs)
 
 
 def windowed(amp: xr.DataArray, method: str, arguments: dict) -> xr.DataArray:
@@ -409,14 +402,9 @@ def windowed(amp: xr.DataArray, method: str, arguments: dict) -> xr.DataArray:
 
 def failing(values: xr.DataArray, method: str, threshold: float) -> xr.DataArray:
     """Where a quality step's measure (windowed) fails it, True: snr, psp and cardiac below
-    the threshold, cv above it, sci at or below it (a window without a value fails)."""
-    if method in ("snr", "psp", "cardiac"):
-        return values < threshold
-    if method == "cv":
-        return values > threshold
-    if method == "sci":
-        return ~(values > threshold)
-    raise ValueError(f'method: "snr", "cv", "cardiac", "sci" or "psp", not {method!r}')
+    the threshold, cv above it, sci at or below it (a window without a value fails); the
+    rule is arrays.failing."""
+    return arrays.failing(values, method, threshold)
 
 
 def failing_windows(amp: xr.DataArray, method: str, arguments: dict):

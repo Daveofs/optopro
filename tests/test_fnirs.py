@@ -42,9 +42,9 @@ def test_recipe_repeats(tapping):
 
 
 def test_quality_first_window(tapping):
-    """SCI and PSP per window are finite, the first window included (cedalion 25.1
-    leaves it at inf; optopro takes the second window's value, as cedalion's
-    development version)."""
+    """SCI and PSP per window are finite, the first window included and measured on
+    its own (cedalion 25.1 leaves it at inf, and its development version copies the
+    second window's value): windows start at the first sample."""
     rec = read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0]
     o = fNIRSPro(rec, Params(subject_age=30))
     o.backlight_correction()
@@ -52,7 +52,8 @@ def test_quality_first_window(tapping):
     for measure in (scalp_coupling, peak_spectral_power):
         values = measure(o.amp)
         assert np.isfinite(values.values).all()
-        assert np.array_equal(values.isel(time=0).values, values.isel(time=1).values)
+        assert values.time.values[0] == o.amp.time.values[0]
+        assert not np.array_equal(values.isel(time=0).values, values.isel(time=1).values)
 
 
 def test_drift_cosine_regressors(tapping):
@@ -596,3 +597,51 @@ def test_arrays_on_plain_numpy():
     od = hb * 1e-6 @ extinction * 30 * scholkmann_dpf(wavelengths, 25)
     hbo, hbr = arrays.concentrations(od, wavelengths, 30, 25)
     np.testing.assert_allclose(np.stack([hbo, hbr], axis=-1), hb)
+
+
+def test_quality_on_plain_numpy():
+    """SCI and PSP see a shared heartbeat (1 and 0.25, PSP's top on this scale) and not
+    noise; a channel fails when more than max_fraction of its windows fail."""
+    from optopro.fnirs import arrays
+
+    fs, t = 10.0, np.arange(0, 60, 0.1)
+    beat = np.sin(2 * np.pi * 1.2 * t)
+    noise = np.random.default_rng(0).standard_normal((len(t), 2))
+    sci = arrays.scalp_coupling(
+        np.column_stack([beat, noise[:, 0]]), np.column_stack([2 * beat, noise[:, 1]]), fs
+    )
+    psp = arrays.peak_spectral_power(beat, 2 * beat, fs)
+    assert sci.shape == (12, 2) and np.allclose(sci[:, 0], 1) and abs(sci[:, 1]).mean() < 0.5
+    assert ((psp > 0.2) & (psp <= 0.25)).all()
+    assert arrays.fails([[0.9], [0.9], [0.5]], "sci", 0.7).tolist() == [True]  # 1 of 3 > 30%
+    assert arrays.fails([[0.9]] * 7 + [[0.5]] * 3, "sci", 0.7).tolist() == [False]  # 30%
+
+
+def test_sci_and_psp_as_cedalion():
+    """Filtered once, then windowed, as cedalion's sci and psp: the same values but for
+    the windows, which here start at the first sample."""
+    from optopro._cedalion import units
+    from optopro._cedalion.sigproc import quality
+    from optopro.fnirs.processing import peak_spectral_power, scalp_coupling
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
+    amp = o.amp.sel(wavelength=[810.0, 850.0])
+    for ours, theirs in [(scalp_coupling, quality.sci), (peak_spectral_power, quality.psp)]:
+        mine = ours(amp, 5 * units.s).mean("time")
+        cedalions = theirs(amp, 5 * units.s, 0)[0].isel(time=slice(1, None)).mean("time")
+        np.testing.assert_allclose(mine, cedalions, atol=0.005)
+
+
+def test_extinction_as_cedalion():
+    """arrays reads Prahl's table itself: cedalion's numbers exactly, and no guessing
+    beyond the table."""
+    import pytest
+
+    from optopro._cedalion import nirs
+    from optopro.fnirs import arrays
+
+    wavelengths = np.arange(250, 1000.1, 2.5)
+    theirs = nirs.get_extinction_coefficients("prahl", wavelengths).pint.dequantify().values
+    np.testing.assert_array_equal(arrays.extinction(wavelengths), theirs)
+    with pytest.raises(ValueError, match="1200"):
+        arrays.extinction([760.0, 1200.0])
