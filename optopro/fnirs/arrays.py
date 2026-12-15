@@ -281,19 +281,30 @@ def coupling_windows(n_samples: int, fs: float, window_s: float) -> tuple[np.nda
     return np.arange(count) * width + 1, width
 
 
+def freq_filter(values, fs: float, fmin: float, fmax: float, order: int = 4) -> np.ndarray:
+    """values (time, ...) through a zero-phase Butterworth filter, forwards and backwards,
+    cedalion's freq_filter exactly: a high-pass where fmax is 0, a low-pass where fmin is
+    0, a band-pass otherwise (Hz)."""
+    nyquist = fs / 2
+    low, high = fmin / nyquist, fmax / nyquist
+    if low == 0:
+        sos = butter(order, high, "low", output="sos")
+    elif high == 0:
+        sos = butter(order, low, "high", output="sos")
+    else:
+        sos = butter(order, [low, high], "bandpass", output="sos")
+    return sosfiltfilt(sos, values, axis=0)
+
+
 def bandpass(values: np.ndarray, fs: float, band) -> np.ndarray:
-    """values (time, ...) through a zero-phase 4th-order Butterworth band-pass, as
-    cedalion.sigproc.frequency.freq_filter; a band reaching half the sampling rate
-    becomes a high-pass from its lower edge, as cedalion's cardiac extraction does."""
+    """values (time, ...) through freq_filter's 4th-order band-pass; a band reaching
+    half the sampling rate becomes a high-pass from its lower edge, as cedalion's
+    cardiac extraction does."""
     nyquist = fs / 2
     low, high = band
     if low >= nyquist:
         raise ValueError(f"a {fs:g} Hz recording cannot resolve the {low:g}-{high:g} Hz band")
-    if high < nyquist:
-        sos = butter(4, [low / nyquist, high / nyquist], "bandpass", output="sos")
-    else:
-        sos = butter(4, low / nyquist, "high", output="sos")
-    return sosfiltfilt(sos, values, axis=0)
+    return freq_filter(values, fs, low, high if high < nyquist else 0)
 
 
 def _coupling_cut(a, b, fs: float, window_s: float, band):

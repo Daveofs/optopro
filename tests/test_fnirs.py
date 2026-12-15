@@ -644,6 +644,30 @@ def test_sci_psp_and_snr_as_cedalion():
     np.testing.assert_array_equal(arrays.signal_to_noise(plain), snr)
 
 
+def test_freq_filter_as_cedalion():
+    """freq_filter gives cedalion's freq_filter exactly: band-pass, high-pass (fmax 0)
+    and low-pass (fmin 0), on numpy and through the labelled wrapper."""
+    from optopro._cedalion import units
+    from optopro._cedalion.sigproc.frequency import freq_filter as cedalions
+    from optopro.fnirs import arrays
+    from optopro.fnirs.processing import freq_filter
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
+    o.interpolate()
+    conc = o.conc
+    plain = conc.pint.dequantify().transpose("time", ...)
+    fs = 1 / float(np.diff(plain.time.values).mean())
+    for fmin, fmax in [(0.01, 0.5), (0.01, 0), (0, 0.5)]:
+        theirs = cedalions(conc, fmin * units.Hz, fmax * units.Hz, butter_order=4)
+        ours = freq_filter(conc, fmin, fmax)
+        assert ours.dims == theirs.dims and ours.pint.units == theirs.pint.units
+        np.testing.assert_array_equal(
+            ours.pint.dequantify().values, theirs.pint.dequantify().values
+        )
+        expected = theirs.pint.dequantify().transpose(*plain.dims).values
+        np.testing.assert_array_equal(arrays.freq_filter(plain.values, fs, fmin, fmax), expected)
+
+
 def test_extinction_as_cedalion():
     """arrays reads Prahl's table itself: cedalion's numbers exactly, and no guessing
     beyond the table."""

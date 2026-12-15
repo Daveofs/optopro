@@ -460,6 +460,17 @@ def _per_series(od: xr.DataArray):
     return raw, 1 / float(np.diff(raw.time.values).mean())
 
 
+def freq_filter(data: xr.DataArray, fmin: float, fmax: float) -> xr.DataArray:
+    """data filtered along time with arrays.freq_filter, cedalion's freq_filter exactly:
+    fmin and fmax in Hz, 0 for no bound on that side; at cedalion's sampling rate."""
+    unit = data.pint.units
+    plain = data.pint.dequantify() if unit is not None else data
+    first = plain.transpose("time", ...)
+    fs = 1 / float(np.diff(first.time.values).mean())
+    out = first.copy(data=arrays.freq_filter(first.values, fs, fmin, fmax)).transpose(*plain.dims)
+    return out.pint.quantify(unit) if unit is not None else out
+
+
 def tddr(od: xr.DataArray) -> xr.DataArray:
     """od motion-corrected by TDDR on every channel (arrays.tddr; cedalion's tddr, the
     reference implementation, exactly)."""

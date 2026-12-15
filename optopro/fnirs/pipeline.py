@@ -34,6 +34,7 @@ from .glm import (
 )
 from .processing import (
     backlight_correct,
+    freq_filter,
     failing_windows,
     imu_signals,
     judged,
@@ -371,8 +372,8 @@ class fNIRSPro(Pipeline):
 
     @step(
         lambda a: a["stage"],
-        "cedalion.sigproc.frequency.freq_filter (Butterworth, forwards and backwards)",
-        "cedalion",
+        "optopro.freq_filter (cedalion's: Butterworth, forwards and backwards)",
+        "optopro",
         name=filter_name,
     )
     def filter(self, stage: str, band: tuple[float, float]) -> "fNIRSPro":
@@ -418,9 +419,7 @@ class fNIRSPro(Pipeline):
                 f'o.filter("conc", ({fmin}, {fmax}))'
             )
         self._note(butter_order=4)
-        return cedalion.sigproc.frequency.freq_filter(
-            data, fmin * units.Hz, fmax * units.Hz, butter_order=4
-        )
+        return freq_filter(data, fmin, fmax)
 
     def suggest_filter(self, tasks: list[str] | str, glm: bool = True) -> tuple[float, float]:
         """The band for filter("conc", band) that this block design allows, ready to pass:

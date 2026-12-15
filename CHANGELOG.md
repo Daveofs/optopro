@@ -28,6 +28,9 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   deviation over the whole recording, one value per channel and wavelength, failing at or
   below the threshold, now 2 (Homer's and cedalion's); `snr()` loses `window_length` and
   `max_fraction`. CV and cardiac power are unchanged.
+- `freq_filter(values, fs, fmin, fmax)` in `arrays`: cedalion's `freq_filter` exactly
+  (tested), on numpy: high-pass where `fmax` is 0, low-pass where `fmin` is 0. `bandpass` and
+  the `filter` step use it; same result.
 - `cardiac_band(od, fs, use)` in `arrays`: the cardiac band of one recording, estimated from
   every usable channel's pulse (flattened spectrum, harmonic guard, Gaussian peak fits, the
   median across channels, at least `min_bandwidth_hz` = 0.3 Hz wide, the 0.5-2.5 Hz band as
