@@ -715,6 +715,62 @@ def test_glm_on_arrays_as_the_pipeline():
         )
 
 
+def test_blocks_on_arrays_as_the_pipeline():
+    """arrays.blocks gives the pipeline's filter(suggest_filter(glm=False)), scr() and
+    statistics(beta=False) exactly: the one-sample and the Welch tests across blocks, and
+    the block averages; arrays.block_average gives block_average's."""
+    import scipy.stats
+    from optopro.fnirs import arrays
+    from optopro.fnirs.block import block_average, block_durations
+    from optopro.fnirs.processing import split_channels
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
+    o.interpolate()
+    tasks = ["Tap left", "Tap right"]
+    short, long = split_channels(o.conc, o.geo3d, o.params.short_range, o.params.long_range)
+    channels = list(short) + list(long)
+    conc = o.conc.pint.dequantify().sel(channel=channels).transpose("time", "channel", "chromo")
+    stim = o.rec.stim
+    events = list(zip(stim["onset"], stim["duration"], stim["trial_type"]))
+    is_short = np.arange(len(channels)) < len(short)
+
+    got = arrays.blocks(conc.values, conc.time.values, events, is_short, tasks)
+    s = o.copy().filter("conc", o.suggest_filter(tasks, glm=False)).scr()
+    names = [str(c) for c in long]
+    for i, task in enumerate(tasks):
+        for k, chromo in enumerate(("HbO", "HbR")):
+            for j, compare in ((i, None), (1 - i, tasks[1 - i])):
+                table = s.statistics(task, compare, chromo=chromo).loc[names]
+                if compare is None:
+                    v, se, df = (got[a][i, :, k] for a in ("value", "se", "df"))
+                    np.testing.assert_array_equal(v, table["mean"].values)
+                else:
+                    v, se, df = (got[f"contrast_{a}"][i, j, :, k] for a in ("value", "se", "df"))
+                    np.testing.assert_array_equal(v, table["difference"].values)
+                np.testing.assert_array_equal(v / se, table["t"].values)
+                np.testing.assert_array_equal(
+                    2 * scipy.stats.t.sf(np.abs(v / se), df), table["p"].values
+                )
+
+    blocks = block_durations(stim, tasks)
+    measured, _ = s._measured.curves(s, tasks, blocks, 2.0, s._measured.after_s)
+    picked = dict(trial_type=tasks, channel=list(long), chromo=["HbO", "HbR"])
+    expected = measured.pint.dequantify().sel(picked)
+    np.testing.assert_array_equal(
+        got["measured"], expected.transpose("trial_type", "reltime", "channel", "chromo").values
+    )
+
+    conditions = sorted(stim["trial_type"].unique())
+    got = arrays.block_average(conc.values, conc.time.values, events, conditions)
+    blocks = block_durations(stim, conditions)
+    mean, _ = block_average(o.conc, stim, conditions, channels, blocks, 2.0, 5.0, verbose=False)
+    mean = mean.pint.dequantify().sel(trial_type=conditions, channel=channels)
+    np.testing.assert_array_equal(
+        got["mean"], mean.transpose("trial_type", "reltime", "channel", "chromo").values
+    )
+    np.testing.assert_array_equal(got["n_used"], mean.n_blocks.values)
+
+
 def test_ar_irls_as_cedalion(tapping_glm):
     """ar_irls, the GLM's fast AR-IRLS, gives cedalion's ar_irls_GLM (its development
     version, cedalion_ar_irls.py) to within 1e-8 of each fit's largest weight (1e-12 to

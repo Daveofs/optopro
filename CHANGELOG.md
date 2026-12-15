@@ -36,6 +36,13 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   each task's block value with its standard error and degrees of freedom, task against
   task, and the response curves, model and data. `short_channel_regression(conc, short)`
   there too, SCR on plain arrays; `scr()` uses it, same result.
+- `blocks(conc, time, events, short, tasks)` in `arrays`: SCR alone tested across the blocks,
+  the same as `filter("conc", suggest_filter(tasks, glm=False))`, `scr()` and
+  `statistics(task)` without beta (tested): each task's mean block value with its standard
+  error and degrees of freedom (one-sample), task against task (Welch), and the block
+  averages. `block_average(conc, time, events, conditions)` there too: each condition's
+  blocks averaged, as `block_average` (tested), whose mean now carries the blocks it
+  averaged as the coordinate `n_blocks`.
 - The fast AR-IRLS is tested against cedalion's development version of `ar_irls_GLM`
   (`tests/cedalion_ar_irls.py`), to within 1e-8 of the largest weight.
 - `cardiac_band(od, fs, use)` in `arrays`: the cardiac band of one recording, estimated from

@@ -461,3 +461,45 @@ def glm(conc, time, events, short, tasks, scalp: str | None = "regressor", shape
     from .glm import glm_arrays
 
     return glm_arrays(conc, time, events, short, tasks, scalp, shape)
+
+
+def blocks(conc, time, events, short, tasks, scalp: str | None = "scr"):
+    """SCR alone, tested across the blocks, on plain arrays: the same as the pipeline's
+    o.filter("conc", o.suggest_filter(tasks, glm=False)).scr(), then
+    statistics(task, beta=False) (one-sample against 0) or with compare=another task
+    (Welch). scalp=None leaves out the SCR.
+
+    conc, events, short, tasks: as glm's. conc is filtered here, from the design's
+    high-pass to 0.5 Hz.
+
+    Returns glm's keys without model and model_se, over the long channels (`long`):
+    value, se, df (task, channel, chromo): the mean over the blocks of each block's
+    value (block_means: its mean from 3 s after the onset to 3 s after the block, minus
+    the mean over min(5 s, the task's rest) before), the standard error of that mean and
+    n - 1, so value / se and df are ttest_1samp's t and degrees of freedom;
+    contrast_value, _se, _df (task, task, channel, chromo): the first task minus the
+    second, Welch's standard error and degrees of freedom, NaN on the diagonal; NaN
+    where a task has fewer than 2 blocks inside the recording. reltime and measured
+    (task, reltime, channel, chromo): the blocks averaged (block_average, from 2 s before
+    the onset to 5 s after the block; NaN past a task's own window); highpass_hz,
+    after_s, blocks (s per task), n_blocks (blocks tested per task)."""
+    from .block import block_arrays
+
+    return block_arrays(conc, time, events, short, tasks, scalp)
+
+
+def block_average(conc, time, events, conditions, before_s: float = 2.0, after_s: float = 5.0):
+    """Each condition's blocks averaged, on plain arrays: optopro's block_average (cedalion's
+    to_epochs), the same as the pipeline's block averages with SCR or without a method.
+
+    conc: (time, channel, chromo) HbO and HbR in µM, every channel. events: (onset_s,
+    duration_s, condition) rows. Each condition's window runs from `before_s` before its
+    onsets to `after_s` after its median block, every block baselined by its own mean
+    before the onset; blocks whose window leaves the recording are left out.
+
+    Returns a dict: reltime (s from the onset); mean (condition, reltime, channel, chromo),
+    NaN past a condition's own window and for a condition without a usable block; n_used
+    (blocks averaged per condition); blocks (s per condition)."""
+    from .block import block_average_arrays
+
+    return block_average_arrays(conc, time, events, conditions, before_s, after_s)

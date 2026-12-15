@@ -76,7 +76,8 @@ def block_average(
     after_s: float,
     verbose: bool = True,
 ):
-    """Mean and standard deviation across blocks, per condition, baselined pre-onset.
+    """Mean and standard deviation across blocks, per condition, baselined pre-onset;
+    the mean carries the blocks averaged per condition as its coordinate n_blocks.
 
     Each condition is epoched over its own window, so a long task is not cut to the
     length of a short one. That leaves the conditions with different numbers of
@@ -114,7 +115,7 @@ def block_average(
 
         epochs = epochs - epochs.sel(reltime=epochs.reltime < 0).mean("reltime")
         grouped = epochs.groupby("trial_type")
-        means.append(grouped.mean("epoch"))
+        means.append(grouped.mean("epoch").assign_coords(n_blocks=("trial_type", [n_kept])))
         sds.append(grouped.std("epoch", ddof=1))
 
     if not means:
@@ -164,6 +165,145 @@ def block_means(
         dims=("block", "channel", "chromo"),
         coords={"block": onsets, "channel": data.channel.values, "chromo": data.chromo.values},
     )
+
+
+def block_arrays(conc, time, events, short, tasks, scalp: str | None = "scr"):
+    """arrays.blocks: the pipeline's filter(suggest_filter(glm=False)), scr() and
+    statistics(beta=False) on plain arrays (see arrays.blocks)."""
+    from .glm import design_highpass, design_timing
+    from .processing import freq_filter
+
+    if scalp not in ("scr", None):
+        raise ValueError(f'scalp: "scr" or None, not {scalp!r}')
+    tasks, short = list(tasks), np.asarray(short, dtype=bool)
+    data, stim = _labelled(conc, time, events)
+    names = list(data.channel.values)
+    passed = int(design_highpass(stim, tasks) * 1e5) / 1e5  # suggest_filter's rounding
+    filtered = freq_filter(data.pint.quantify("micromolar"), passed, 0.5).pint.dequantify()
+    if scalp == "scr":
+        from .arrays import short_channel_regression
+
+        values = filtered.transpose("time", "channel", "chromo").values
+        corrected, _, _ = short_channel_regression(values, short)
+        filtered = filtered.copy(data=np.transpose(corrected, (2, 1, 0)))
+    long = [n for n, s in zip(names, short) if not s]
+    filtered = filtered.sel(channel=long)
+    blocks = block_durations(stim, tasks)
+
+    # per task, as statistics(beta=False) has them: each block's value, with the
+    # baseline of that task's own rest (_baseline_s)
+    per_block = [
+        block_means(
+            filtered,
+            stim,
+            t,
+            blocks[t],
+            before_s=min(5.0, design_timing(stim, [t])[1]),
+        ).values
+        for t in tasks
+    ]
+    shape = (len(tasks), len(long), 2)
+    value, se, df = np.full(shape, np.nan), np.full(shape, np.nan), np.full(shape, np.nan)
+    contrast = np.full((3, len(tasks)) + shape, np.nan)
+    n = [v.shape[0] for v in per_block]
+    # scipy's own formulas (ttest_1samp, ttest_ind(equal_var=False)), so t = value / se
+    # and its p are theirs; a test needs 2 blocks, NaN otherwise, as channel_tests
+    var = [v.var(axis=0, ddof=1) if k >= 2 else None for v, k in zip(per_block, n)]
+    for i in range(len(tasks)):
+        if var[i] is None:
+            continue
+        value[i], se[i], df[i] = per_block[i].mean(axis=0), np.sqrt(var[i] / n[i]), n[i] - 1
+        for j in range(len(tasks)):
+            if j == i or var[j] is None:
+                continue
+            vi, vj = var[i] / n[i], var[j] / n[j]
+            contrast[:, i, j] = (
+                per_block[i].mean(axis=0) - per_block[j].mean(axis=0),
+                np.sqrt(vi + vj),
+                (vi + vj) ** 2 / (vi**2 / (n[i] - 1) + vj**2 / (n[j] - 1)),
+            )
+
+    after_s = BlockAverage.after_s
+    measured, _ = block_average(
+        filtered.pint.quantify("micromolar"),
+        stim,
+        tasks,
+        long,
+        blocks,
+        2.0,
+        after_s,
+        verbose=False,
+    )
+    # reindex: a task without a usable block is left out by block_average, NaN here
+    measured = measured.pint.dequantify().reindex(trial_type=tasks).sel(chromo=["HbO", "HbR"])
+    return dict(
+        long=np.flatnonzero(~short),
+        value=value,
+        se=se,
+        df=df,
+        contrast_value=contrast[0],
+        contrast_se=contrast[1],
+        contrast_df=contrast[2],
+        reltime=np.asarray(measured.reltime.values, dtype=float),
+        measured=np.asarray(
+            measured.transpose("trial_type", "reltime", "channel", "chromo").values, dtype=float
+        ),
+        highpass_hz=passed,
+        after_s=after_s,
+        blocks=blocks,
+        n_blocks=dict(zip(tasks, n)),
+    )
+
+
+def block_average_arrays(conc, time, events, conditions, before_s=2.0, after_s=5.0):
+    """arrays.block_average: block_average on plain arrays (see there)."""
+    data, stim = _labelled(conc, time, events)
+    conditions = list(conditions)
+    blocks = block_durations(stim, conditions)
+    try:
+        mean, _ = block_average(
+            data.pint.quantify("micromolar"),
+            stim,
+            conditions,
+            list(data.channel.values),
+            blocks,
+            before_s,
+            after_s,
+            verbose=False,
+        )
+        mean = mean.pint.dequantify().reindex(trial_type=conditions)
+        n_used = np.nan_to_num(np.asarray(mean.n_blocks.values, dtype=float)).astype(int)
+        mean = mean.sel(chromo=["HbO", "HbR"]).transpose(
+            "trial_type", "reltime", "channel", "chromo"
+        )
+        reltime, values = np.asarray(mean.reltime.values, dtype=float), mean.values
+    except ValueError as error:
+        if "no condition had a usable block" not in str(error):
+            raise
+        reltime, n_used = np.empty(0), np.zeros(len(conditions), dtype=int)
+        values = np.empty((len(conditions), 0, conc.shape[1], 2))
+    return dict(reltime=reltime, mean=np.asarray(values, dtype=float), n_used=n_used, blocks=blocks)
+
+
+def _labelled(conc, time, events) -> tuple[xr.DataArray, pd.DataFrame]:
+    """(time, channel, chromo) µM arrays and (onset_s, duration_s, condition) events as
+    cedalion's labelled conc (channels c0, c1, ...; unitless) and stim table."""
+    data = xr.DataArray(
+        np.transpose(np.asarray(conc, dtype=float), (2, 1, 0)),
+        dims=("chromo", "channel", "time"),
+        coords={
+            "chromo": ["HbO", "HbR"],
+            "channel": [f"c{i}" for i in range(np.shape(conc)[1])],
+            "time": np.asarray(time, dtype=float),
+            "samples": ("time", np.arange(len(time))),
+        },
+    )
+    data.time.attrs["units"] = "s"
+    stim = pd.DataFrame(
+        [(float(o), float(d), 1.0, str(c)) for o, d, c in events],
+        columns=["onset", "duration", "value", "trial_type"],
+    )
+    return data, stim
 
 
 def task_response(

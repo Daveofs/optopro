@@ -31,7 +31,8 @@ optopro/                      the package: from optopro import ...
     processing.py             the fNIRS steps as plain functions (quality, pruning, SCR);
                               split_channels
     block.py                  responses as the data has them, averaged over the blocks;
-                              block_means, BLOCK_AVERAGE (what SCR's responses are read off)
+                              block_means, BLOCK_AVERAGE (what SCR's responses are read off);
+                              block_arrays, block_average_arrays (arrays.blocks, .block_average)
     glm.py                    the GLM: design timing, basis, glm_hrf, its responses and block
                               contrasts; GLMModel (what the GLM's responses are read off)
     ar_irls.py                the GLM's fit (AR-IRLS), adapted from cedalion
