@@ -5,12 +5,14 @@ processing.py wrap these, so both give the same numbers. Units are fixed: distan
 mm, concentrations in µM, sampling rates and bands in Hz, windows in seconds.
 """
 
+import warnings
 from functools import cache
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import butter, detrend, fftconvolve, sosfiltfilt, welch
+from scipy.signal import butter, correlate, detrend, sosfiltfilt, welch
 
+from ..constants import MOTION_WINDOWS
 from ..numerics import scholkmann_dpf
 from .cardiac_band import CARDIAC_BAND, CardiacBand, ChannelFit, cardiac_band  # noqa: F401
 
@@ -153,12 +155,98 @@ def interpolable(
     return (np.asarray(longest_s) < max_gap_s) & (np.asarray(share) < max_fraction)
 
 
+# --- motion -------------------------------------------------------------------------
+
+TDDR_LOWPASS_HZ = 0.5  # the reference implementation's split; the motion is below it
+
+
+def tddr(od, fs: float) -> np.ndarray:
+    """od (time, ...) motion-corrected per series by temporal derivative distribution
+    repair (Fishburn et al. 2019), as cedalion's tddr, which follows the reference
+    implementation: the series' slow part (below 0.5 Hz) is rebuilt from its
+    sample-to-sample changes, each weighted down the further it lies outside their
+    robust spread (Tukey's biweight), and the fast part added back untouched. It
+    repairs every sample, so a slow response shrinks along with the motion. A series
+    with a missing sample, or a constant one, is returned as it is."""
+    out = np.array(od, dtype=float)
+    series = out.reshape(len(out), -1)  # a view: repairing it repairs out
+    sos = butter(3, TDDR_LOWPASS_HZ / (fs / 2), "low", output="sos")
+    for i in range(series.shape[1]):
+        x = series[:, i]
+        if np.all(np.isfinite(x)) and not np.allclose(x, x[0], rtol=1e-8, atol=1e-12):
+            series[:, i] = _tddr(x, sos)
+    return out
+
+
+def _tddr(x: np.ndarray, sos) -> np.ndarray:
+    mean = np.mean(x)
+    x = x - mean
+    low = sosfiltfilt(sos, x)
+    high = x - low
+    deriv = np.diff(low)
+    w = np.ones(deriv.shape)
+    mu, tolerance = np.inf, np.sqrt(np.finfo(float).eps)
+    for _ in range(50):
+        previous = mu
+        mu = np.sum(w * deriv) / np.sum(w)
+        deviation = np.abs(deriv - mu)
+        sigma = 1.4826 * np.median(deviation)  # MAD as a standard deviation
+        if sigma < 1e-10:
+            return x + mean
+        r = deviation / (sigma * 4.685)  # Tukey's tuning constant
+        w = ((1 - r**2) * (r < 1)) ** 2
+        if abs(mu - previous) < tolerance * max(abs(mu), abs(previous)):
+            break
+    rebuilt = np.cumsum(np.insert(w * (deriv - mu), 0, 0.0))
+    return rebuilt - np.mean(rebuilt) + high + mean
+
+
+def motion_windows(
+    od,
+    fs: float,
+    t_motion_s: float = MOTION_WINDOWS["t_motion_s"],
+    t_mask_s: float = MOTION_WINDOWS["t_mask_s"],
+    stdev_thresh: float = MOTION_WINDOWS["stdev_thresh"],
+    amp_thresh: float = MOTION_WINDOWS["amp_thresh"],
+) -> np.ndarray:
+    """od (time, ...) -> True where a series moves, as cedalion's id_motion (Homer3's
+    hmR_MotionArtifactByChannel): a change within `t_motion_s` larger than
+    `stdev_thresh` standard deviations of the series' sample-to-sample change, or than
+    `amp_thresh`, widened by `t_mask_s` on each side."""
+    od = np.asarray(od, dtype=float)
+    reach, widen = int(np.round(t_motion_s * fs)), int(np.round(t_mask_s * fs))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # an all-missing series
+        limit = np.nanstd(np.diff(od, axis=0), axis=0) * stdev_thresh
+    biggest = np.zeros_like(od)
+    for k in range(1, reach + 1):
+        change = np.zeros_like(od)
+        change[: len(od) - k] = np.abs(od[k:] - od[:-k])
+        biggest = np.fmax(biggest, change)  # a missing change is no motion
+    found = ((biggest > limit) | (biggest > amp_thresh)).astype(int)
+    kernel = np.ones(2 * widen + 1)
+    return np.apply_along_axis(np.convolve, 0, found, kernel, "same") > 0
+
+
+def repaired_inside(od, repaired, inside) -> np.ndarray:
+    """od (time, ...) with `repaired`'s sample-to-sample changes where `inside` is True
+    and its own elsewhere, added up again from the first sample: a jump inside is
+    removed as the repair removes it; every change outside stays as measured, so where a
+    window ends before a jump is back, the rest of its return stays: a level shift. A
+    change from sample t-1 to t is inside when sample t is."""
+    od, repaired = np.asarray(od, dtype=float), np.asarray(repaired, dtype=float)
+    take = np.broadcast_to(inside, od.shape)[1:]
+    change = np.where(take, np.diff(repaired, axis=0), np.diff(od, axis=0))
+    return np.concatenate([od[:1], od[:1] + np.cumsum(change, axis=0)])
+
+
 # --- quality ------------------------------------------------------------------------
 
-THRESHOLDS = {"sci": 0.7, "psp": 0.05, "snr": 20.0, "cv": 0.15, "cardiac": 0.1}
+THRESHOLDS = {"sci": 0.7, "psp": 0.05, "snr": 2.0, "cv": 0.15, "cardiac": 0.1}
 """Each quality measure's default cut-off: SCI (Pollonini 2014), PSP (Pollonini 2016, on
-this module's scale, where a perfectly shared sinusoid scores 0.25), SNR per window,
-CV per window (lower is better), and the share of power in the heartbeat band."""
+cedalion's scale, where a perfectly shared sinusoid scores 0.25), SNR over the whole
+recording (Homer's and cedalion's 2), CV per window (lower is better), and the share of
+power in the heartbeat band."""
 
 MAX_FRACTION = 0.3
 """A channel fails a windowed measure when more than this share of its windows fail."""
@@ -181,6 +269,18 @@ def windows(values: np.ndarray, fs: float, window_s: float, min_samples: int = 1
     return values[: count * width].reshape(count, width, *values.shape[1:])
 
 
+def coupling_windows(n_samples: int, fs: float, window_s: float) -> tuple[np.ndarray, int]:
+    """The SCI and PSP windows as cedalion cuts them: each window's first sample, and the
+    width, ceil(window_s * fs) samples. Window k ends at sample k * width; cedalion's
+    first window, sample 0 alone with the rest empty, is left out, and so are the samples
+    after the last whole window. A recording with no whole window is one, all of it."""
+    width = int(np.ceil(window_s * fs))
+    count = (n_samples - 1) // width
+    if count < 1:
+        return np.array([0]), n_samples
+    return np.arange(count) * width + 1, width
+
+
 def bandpass(values: np.ndarray, fs: float, band) -> np.ndarray:
     """values (time, ...) through a zero-phase 4th-order Butterworth band-pass, as
     cedalion.sigproc.frequency.freq_filter; a band reaching half the sampling rate
@@ -196,44 +296,59 @@ def bandpass(values: np.ndarray, fs: float, band) -> np.ndarray:
     return sosfiltfilt(sos, values, axis=0)
 
 
+def _coupling_cut(a, b, fs: float, window_s: float, band):
+    """a and b (time, ...) as cedalion's sci and psp prepare them: the heartbeat band,
+    each series z-scored over the whole recording, cut into coupling_windows. Returns
+    (..., 2, window, sample), time last and contiguous as cedalion reduces it, and the
+    width."""
+    beat = np.ascontiguousarray(np.moveaxis(bandpass(np.stack([a, b], axis=-1), fs, band), 0, -1))
+    beat = (beat - beat.mean(axis=-1, keepdims=True)) / beat.std(axis=-1, keepdims=True)
+    starts, width = coupling_windows(beat.shape[-1], fs, window_s)
+    cut = beat[..., starts[0] : starts[0] + len(starts) * width]
+    return cut.reshape(*cut.shape[:-1], len(starts), width), width
+
+
 def scalp_coupling(a, b, fs: float, window_s: float = 5, band=(0.5, 2.5)) -> np.ndarray:
     """Scalp-coupling index (Pollonini et al. 2014) of two wavelengths of the same
     channels, a and b (time, ...), per window: (window, ...). The correlation of their
-    heartbeat, the recording filtered to `band` once, then cut into windows. A window
-    where either is flat has no shared heartbeat and scores 0."""
-    both = windows(bandpass(np.stack([a, b], axis=-1), fs, band), fs, window_s)
-    centred = both - both.mean(axis=1, keepdims=True)
-    product = centred.prod(axis=-1).mean(axis=1)
-    spread = centred.std(axis=1).prod(axis=-1)
-    return np.divide(product, spread, out=np.zeros_like(product), where=spread > 0)
+    heartbeat, cedalion's sci exactly (see coupling_windows). A window where either is
+    flat has no correlation: NaN, which fails."""
+    cut, width = _coupling_cut(a, b, fs, window_s, band)
+    centred = cut - cut.mean(axis=-1, keepdims=True)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        sci = (centred[..., 0, :, :] * centred[..., 1, :, :]).sum(axis=-1) / width
+        sci /= cut.std(axis=-1).prod(axis=-2)
+    return np.moveaxis(sci, -1, 0)
 
 
 def peak_spectral_power(a, b, fs: float, window_s: float = 5, band=(0.5, 2.5)) -> np.ndarray:
     """Peak spectral power (Pollonini et al. 2016) of two wavelengths of the same
     channels, a and b (time, ...), per window: (window, ...). How strong the heartbeat
     they share is: the peak of the power spectrum of their normalised, unbiased,
-    Hamming-windowed cross-correlation, as cedalion.sigproc.quality.psp computes it. A
+    Hamming-windowed cross-correlation, cedalion's psp exactly (see coupling_windows). A
     perfectly shared sinusoid scores 0.25 (MATLAB's one-sided scale would double it)."""
-    both = bandpass(np.stack([a, b], axis=-1), fs, band)
-    both = (both - both.mean(axis=0)) / both.std(axis=0)
-    cut = np.moveaxis(windows(both, fs, window_s), 1, -1)  # (window, ..., 2, sample)
-    first, second = cut[..., 0, :], cut[..., 1, :]
-    n = first.shape[-1]
-    energy = np.sqrt((first**2).sum(-1) * (second**2).sum(-1))
-    corr = fftconvolve(first, second[..., ::-1], mode="full", axes=-1)
-    lags = np.arange(-(n - 1), n)
-    hamming = np.hamming(2 * n - 1)
-    corr = corr * np.divide(n, energy, out=np.zeros_like(energy), where=energy > 0)[..., None]
-    corr = corr / (n - np.abs(lags)) * hamming
-    return (np.abs(np.fft.rfft(corr, axis=-1)) ** 2 / hamming.sum() ** 2).max(axis=-1)
+    cut, n = _coupling_cut(a, b, fs, window_s, band)
+    lags = np.arange(-n + 1, n)
+    hamming = np.hamming(len(lags))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        scale = n / np.sqrt(np.sum(np.power(cut, 2), axis=-1)).prod(axis=-2)
+    corr = np.zeros((*scale.shape, len(lags)))
+    for at in np.ndindex(scale.shape):  # one window of one series at a time, as cedalion
+        lead, window = at[:-1], at[-1]
+        corr[at] = correlate(cut[(*lead, 0, window)], cut[(*lead, 1, window)], "full")
+    corr *= scale[..., None]
+    corr /= n - np.abs(lags)
+    corr *= hamming
+    power = (np.abs(np.fft.rfft(corr, axis=-1)) ** 2) / np.sum(hamming) ** 2
+    return np.moveaxis(np.max(power, axis=-1), -1, 0)
 
 
-def signal_to_noise(values, fs: float, window_s: float = 10) -> np.ndarray:
-    """Mean over standard deviation of the intensity per window: (window, ...); 0 where
-    a window is flat."""
-    cut = windows(values, fs, window_s)
-    std = cut.std(axis=1)
-    return np.divide(cut.mean(axis=1), std, out=np.zeros_like(std), where=std > 0)
+def signal_to_noise(values) -> np.ndarray:
+    """Mean over standard deviation of each series' intensity over the whole recording,
+    missing samples left out: (...), cedalion's snr (Homer's hmR_PruneChannels)."""
+    series = np.ascontiguousarray(np.moveaxis(np.asarray(values, dtype=float), 0, -1))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.nanmean(series, axis=-1) / np.nanstd(series, axis=-1)
 
 
 def coefficient_of_variation(values, fs: float, window_s: float = 30) -> np.ndarray:
@@ -262,14 +377,15 @@ def cardiac_power(values, fs: float, band=(0.5, 2.5), window_s: float | None = N
 
 
 def failing(values, method: str, threshold: float):
-    """Where a quality measure fails its threshold, True: snr, psp and cardiac below it,
-    cv above it, sci at or below it (a value that is not a number fails)."""
-    if method in ("snr", "psp", "cardiac"):
+    """Where a quality measure fails its threshold, True: sci, psp and snr at or below it,
+    as cedalion's masks (a value that is not a number fails); cardiac below it, cv above
+    it."""
+    if method in ("sci", "psp", "snr"):
+        return np.logical_not(values > threshold)  # not ~: one value is a bool
+    if method == "cardiac":
         return values < threshold
     if method == "cv":
         return values > threshold
-    if method == "sci":
-        return ~(values > threshold)
     raise ValueError(f'method: "snr", "cv", "cardiac", "sci" or "psp", not {method!r}')
 
 

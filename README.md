@@ -105,11 +105,11 @@ first used:
 | `crop(start_s, end_s)` | keeps the recording from `start_s` to `end_s` (s), every timeseries and the blocks wholly inside; best first |
 | `backlight_correction()` | subtracts the device's backlight reading (`amp_02`) on every channel; not settled yet, since it reads negative on about a third of the channels |
 | `interpolate()` | interpolates missing samples and samples at or below zero, which optical density (a logarithm) cannot take; drops a channel where one stretch lasts longer than 1 s or they are more than 5% of it |
-| `snr(threshold=20)` | drops channels whose signal-to-noise ratio (mean over standard deviation, per 10 s window) is below 20 in more than 30% of the windows, at any wavelength |
+| `snr(threshold=2)` | drops channels whose signal-to-noise ratio (mean over standard deviation over the whole recording, cedalion's and Homer's) is 2 or below, at any wavelength |
 | `cv(threshold=0.15)` | drops channels with an unstable baseline, a coefficient of variation above 15% in more than 30% of 30 s windows, or a flat one (below 0.1%), at any wavelength |
 | `cardiac(threshold=0.1)` | drops channels with less than 10% of their power in the heartbeat band, 0.5-2.5 Hz, at any wavelength |
-| `sci(threshold=0.7)` | drops channels whose scalp coupling index (the mean over all wavelength pairs) is at or below 0.7 in more than 30% of the 5 s windows |
-| `psp(threshold=0.05)` | drops channels whose peak spectral power (cedalion's scale, where Pollonini's 0.1 is 0.05; the mean over all wavelength pairs) is below 0.05 in more than 30% of the 5 s windows |
+| `sci(threshold=0.7)` | drops channels whose scalp coupling index (the mean over all wavelength pairs) is at or below 0.7 in more than 30% of the 5 s windows (cedalion's windows and values) |
+| `psp(threshold=0.05)` | drops channels whose peak spectral power (cedalion's scale, where Pollonini's 0.1 is 0.05; the mean over all wavelength pairs) is at or below 0.05 in more than 30% of the 5 s windows (cedalion's windows and values) |
 | `tddr()` | corrects abrupt motion: spikes and steps (temporal derivative distribution repair); `tddr(local=True)`, experimental: TDDR's changes only inside the motion windows cedalion's `id_motion` finds, the measured ones elsewhere; where a window ends before a spike is back, a level shift stays (tutorial_fNIRSPro) |
 | `filter(stage, band)` | Butterworth, forwards and backwards; `band = (fmin, fmax)` in Hz, `fmax = 0` high-pass only, `fmin = 0` low-pass only. `amp` takes only a low-pass |
 | `scr()` | subtracts the short channels from each long channel (non-negative least squares); after `filter("conc", o.suggest_filter(tasks, glm=False))` |
@@ -193,8 +193,9 @@ in `block.py` and the GLM in `glm.py` beside it, usable without the class; so ar
 conversions, `optical_density` and `concentrations`, and `fill_samples`, the fill of
 `interpolate_samples` on samples of your choosing. These three, and the quality measures
 with their thresholds, also take plain numpy arrays, time first, in `optopro.fnirs.arrays`;
-so do `cardiac_band`, the heartbeat band estimated per recording, to pass to SCI and PSP,
-and the sanity checks (`flatness`, `unusable`, `interpolable`) with their limits in `SANITY`.
+so do `cardiac_band`, the heartbeat band estimated per recording, to pass to SCI and PSP;
+the sanity checks (`flatness`, `unusable`, `interpolable`) with their limits in `SANITY`,
+and motion: `tddr`, `motion_windows` and `repaired_inside`.
 
 ## EEG: EEGPro
 

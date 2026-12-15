@@ -42,9 +42,9 @@ def test_recipe_repeats(tapping):
 
 
 def test_quality_first_window(tapping):
-    """SCI and PSP per window are finite, the first window included and measured on
-    its own (cedalion 25.1 leaves it at inf, and its development version copies the
-    second window's value): windows start at the first sample."""
+    """SCI and PSP per window are finite, from cedalion's first whole window on, which
+    starts at the second sample: cedalion's first, sample 0 alone (inf in cedalion 25.1,
+    the second window's value in its development version), is left out."""
     rec = read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0]
     o = fNIRSPro(rec, Params(subject_age=30))
     o.backlight_correction()
@@ -52,7 +52,7 @@ def test_quality_first_window(tapping):
     for measure in (scalp_coupling, peak_spectral_power):
         values = measure(o.amp)
         assert np.isfinite(values.values).all()
-        assert values.time.values[0] == o.amp.time.values[0]
+        assert values.time.values[0] == o.amp.time.values[1]
         assert not np.array_equal(values.isel(time=0).values, values.isel(time=1).values)
 
 
@@ -418,24 +418,24 @@ def test_failing_windows_shaded(monkeypatch):
 
 def test_failing_counts_follow_the_step(monkeypatch):
     """The dashed "passes max_fraction" line marks exactly the channels the step dropped:
-    snr judges each wavelength alone, so a channel failing 1 window at each of its two
-    wavelengths (2 at either) is kept at max_fraction=0.02 of 66 windows."""
+    cv judges each wavelength alone, so a channel is dropped only when one wavelength
+    fails more than max_fraction of its windows."""
     import optopro.fnirs.pipeline as pipeline
 
     rec = read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0]
     before = fNIRSPro(rec, Params(subject_age=30)).interpolate()
-    after = before.copy().snr(threshold=20, max_fraction=0.02)
+    after = before.copy().cv(threshold=0.02, max_fraction=0.1)
     dropped = set(map(str, before.amp.channel.values)) - set(map(str, after.amp.channel.values))
     seen = {}
     monkeypatch.setattr(pipeline, "plot_compare", lambda *a, **k: seen.update(k))
     after.plot_compare(before)
     crossed = {c for c, rows in seen["failing_counts"].items() if rows[0][4] is not None}
-    assert "SL15DL12" in seen["failing"] and crossed == dropped
+    assert dropped and seen["failing"] and crossed == dropped
 
 
 def test_judged_follows_each_step():
     """The quality section of the app judges a channel as the step does: for each check, the
-    channels judged (failing_windows, judged; cardiac by failing alone) are exactly those the
+    channels judged (failing_windows, judged; cardiac and snr by failing alone) are exactly those the
     step drops, with settings strict enough to drop some."""
     from optopro.fnirs.processing import (
         failing,
@@ -448,7 +448,7 @@ def test_judged_follows_each_step():
     rec = read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0]
     before = fNIRSPro(rec, Params(subject_age=30)).interpolate()
     settings = {
-        "snr": dict(threshold=40, max_fraction=0.1),
+        "snr": dict(threshold=40),
         "cv": dict(threshold=0.02, max_fraction=0.1),
         "cardiac": dict(threshold=0.3),
         "sci": dict(threshold=0.8, max_fraction=0.2),
@@ -459,7 +459,7 @@ def test_judged_follows_each_step():
         after = getattr(before.copy(), check)(**chosen)
         dropped = every - set(map(str, after.amp.channel.values))
         a = after._log[-1]["arguments"]
-        if check == "cardiac":
+        if check in ("cardiac", "snr"):
             bad = failing(windowed(before.amp, check, a), check, a["threshold"])
             found = set(map(str, before.amp.channel.values[bad.any("wavelength").values]))
         else:
@@ -517,7 +517,7 @@ def test_amp_step_after_od_step():
     rec = read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0]
     o = fNIRSPro(rec, Params(subject_age=30)).interpolate()
     fixed = o.copy().tddr()
-    both = fixed.copy().snr(threshold=40, max_fraction=0.1)
+    both = fixed.copy().snr(threshold=40)
     assert both.steps == ["interpolate", "tddr", "snr"]
     assert [m for m, _ in both.recipe] == ["interpolate", "tddr", "snr"]
     shift = (both.od - fixed.od.sel(channel=both.od.channel)).pint.dequantify()
@@ -554,10 +554,10 @@ def test_od_and_conc_match_cedalion():
     o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
     o.interpolate()
     plain = lambda a: a.pint.dequantify().values  # noqa: E731
-    np.testing.assert_allclose(plain(optical_density(o.amp)), plain(nirs.int2od(o.amp)))
+    np.testing.assert_array_equal(plain(optical_density(o.amp)), plain(nirs.int2od(o.amp)))
     od = nirs.int2od(o.amp)
     conc = concentrations(od, nirs.channel_distances(od, o.geo3d), 30)
-    np.testing.assert_allclose(plain(conc), plain(nirs.od2conc(od, o.geo3d, o.dpf)))
+    np.testing.assert_array_equal(plain(conc), plain(nirs.od2conc(od, o.geo3d, o.dpf)))
 
 
 def test_unusable_samples():
@@ -611,25 +611,37 @@ def test_quality_on_plain_numpy():
         np.column_stack([beat, noise[:, 0]]), np.column_stack([2 * beat, noise[:, 1]]), fs
     )
     psp = arrays.peak_spectral_power(beat, 2 * beat, fs)
-    assert sci.shape == (12, 2) and np.allclose(sci[:, 0], 1) and abs(sci[:, 1]).mean() < 0.5
+    assert sci.shape == (11, 2) and np.allclose(sci[:, 0], 1) and abs(sci[:, 1]).mean() < 0.5
     assert ((psp > 0.2) & (psp <= 0.25)).all()
     assert arrays.fails([[0.9], [0.9], [0.5]], "sci", 0.7).tolist() == [True]  # 1 of 3 > 30%
     assert arrays.fails([[0.9]] * 7 + [[0.5]] * 3, "sci", 0.7).tolist() == [False]  # 30%
 
 
-def test_sci_and_psp_as_cedalion():
-    """Filtered once, then windowed, as cedalion's sci and psp: the same values but for
-    the windows, which here start at the first sample."""
+def test_sci_psp_and_snr_as_cedalion():
+    """arrays' SCI, PSP and SNR give cedalion's sci, psp and snr exactly, but for
+    cedalion's first SCI and PSP window, sample 0 alone, which is left out."""
     from optopro._cedalion import units
     from optopro._cedalion.sigproc import quality
-    from optopro.fnirs.processing import peak_spectral_power, scalp_coupling
+    from optopro.fnirs import arrays
 
     o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
     amp = o.amp.sel(wavelength=[810.0, 850.0])
-    for ours, theirs in [(scalp_coupling, quality.sci), (peak_spectral_power, quality.psp)]:
-        mine = ours(amp, 5 * units.s).mean("time")
-        cedalions = theirs(amp, 5 * units.s, 0)[0].isel(time=slice(1, None)).mean("time")
-        np.testing.assert_allclose(mine, cedalions, atol=0.005)
+    raw = amp.pint.dequantify().transpose("time", "channel", "wavelength")
+    fs = 1 / float(np.diff(raw.time.values).mean())
+    a, b = raw.values[..., 0], raw.values[..., 1]
+    for ours, theirs in [
+        (arrays.scalp_coupling, quality.sci),
+        (arrays.peak_spectral_power, quality.psp),
+    ]:
+        cedalions = theirs(amp, 5 * units.s, 0)[0].transpose("time", "channel").values[1:]
+        np.testing.assert_array_equal(ours(a, b, fs, 5), cedalions)
+        one = ours(a[:, 3], b[:, 3], fs, 5)  # one channel at a time, as a platform may
+        np.testing.assert_array_equal(one, cedalions[:, 3])
+    starts, width = arrays.coupling_windows(len(raw.time), fs, 5)
+    assert (starts[0], width, len(starts)) == (1, 69, 131)
+    snr = quality.snr(o.amp, 2.0)[0].transpose("channel", "wavelength").values
+    plain = o.amp.pint.dequantify().transpose("time", "channel", "wavelength").values
+    np.testing.assert_array_equal(arrays.signal_to_noise(plain), snr)
 
 
 def test_extinction_as_cedalion():
@@ -666,3 +678,23 @@ def test_sanity_on_plain_numpy():
     assert list(starts) == [10, 50] and list(lengths) == [3, 1]
     assert list(arrays.interpolable([0.99, 1.0, 0.5], [0.01, 0.01, 0.05])) == [True, False, False]
     assert np.array_equal(arrays.subtract_background(values, 0.5), values - 0.5, equal_nan=True)
+
+
+def test_tddr_and_motion_windows_as_cedalion():
+    """arrays' TDDR and Homer's detector give cedalion's tddr and id_motion exactly."""
+    from optopro._cedalion import units
+    from optopro._cedalion.sigproc import quality
+    from optopro._cedalion.sigproc.motion_correct import tddr as cedalions_tddr
+    from optopro.constants import MOTION_WINDOWS as W
+    from optopro.fnirs import arrays
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(30)).interpolate()
+    od = o.od.pint.dequantify().transpose("time", "channel", "wavelength")
+    fs = 1 / float(np.diff(od.time.values).mean())
+    theirs = cedalions_tddr(o.od).pint.dequantify().transpose(*od.dims).values
+    np.testing.assert_array_equal(arrays.tddr(od.values, fs), theirs)
+    found = quality.id_motion(
+        o.od, W["t_motion_s"] * units.s, W["t_mask_s"] * units.s, W["stdev_thresh"], W["amp_thresh"]
+    )
+    theirs = (found == quality.TAINTED).transpose(*od.dims).values
+    np.testing.assert_array_equal(arrays.motion_windows(od.values, fs), theirs)

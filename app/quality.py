@@ -67,10 +67,11 @@ def verdict(path: str, age: int, steps: tuple, check: str, chosen: dict) -> tupl
     fail, of how many, and when their share passes max_fraction; cv: flat too), as the step."""
     values = measured(path, age, steps, check, {k: v for k, v in chosen.items() if k not in LIVE})
     bad = failing(values, check, chosen["threshold"])
-    if check == "cardiac":
+    if check in ("cardiac", "snr"):  # over the whole recording
+        lowest = "heartbeat share (lowest)" if check == "cardiac" else "SNR (lowest)"
         table = pd.DataFrame(
             {
-                "heartbeat share (lowest)": values.min("wavelength").values,
+                lowest: values.min("wavelength").values,
                 "dropped": bad.any("wavelength").values,
             },
             index=pd.Index(values.channel.values.astype(str), name="channel"),
@@ -105,6 +106,10 @@ def windows_of(path: str, age: int, steps: tuple, check: str, settings: dict) ->
         values = cardiac_windows(path, age, steps, settings["band"])
         return values, failing(values, check, settings["threshold"]), CARDIAC_WINDOW_S
     values, bad, _ = verdict(path, age, steps, check, settings)
+    if check == "snr":  # one value over the recording: one window, all of it
+        time = pipelines.upto(path, age, steps)[0].amp.time.values
+        first = {"time": [time[0]]}
+        return values.expand_dims(first, -1), bad.expand_dims(first, -1), float(time[-1] - time[0])
     return values, bad, float(settings["window_length"])
 
 

@@ -13,14 +13,13 @@ from scipy.optimize import nnls
 
 from optopro import _cedalion as cedalion
 import optopro._cedalion.nirs  # noqa: F401  (makes cedalion.nirs reachable)
-import optopro._cedalion.sigproc.quality
 import optopro._cedalion.sigproc.frequency  # noqa: F401  (makes cedalion.sigproc.frequency reachable)
 from optopro._cedalion import units
 from optopro._cedalion.dataclasses.recording import Recording
 
 from . import arrays
 from ..numerics import longest_nan_run
-from ..constants import IMU_SIGNALS, MOTION_WINDOWS
+from ..constants import IMU_SIGNALS
 
 
 def to_seconds(rec: Recording) -> Recording:
@@ -276,8 +275,9 @@ def _over_pairs(measure, amp: xr.DataArray, window_length, pairs) -> xr.DataArra
     """`measure` (arrays.scalp_coupling or peak_spectral_power, which compare two
     wavelengths) per channel and window: the mean of the wavelength pairs, the worst
     pair ("min"), the best ("max"), or the one pair `pairs` names."""
-    data, fs = _plain(amp)
-    starts = _starts(amp, window_length)
+    data, fs = _per_series(amp)  # cedalion's sampling rate, so its numbers exactly
+    starts, _ = arrays.coupling_windows(data.sizes["time"], fs, _seconds(window_length))
+    starts = amp.time.values[starts]
     per_pair = [
         xr.DataArray(
             measure(
@@ -308,7 +308,7 @@ def scalp_coupling(amp: xr.DataArray, window_length=5 * units.s, pairs="mean") -
     (pairs="max"), the most lenient: a channel passes if any two wavelengths carry the
     heartbeat alike. Or one pair alone, e.g. pairs=(810, 850). Missing samples would
     break the correlation, so amp must have none (see interpolate_samples). `time` is
-    each window's start.
+    each window's start; the windows are cedalion's (arrays.coupling_windows).
     """
     require_usable(
         amp, "The scalp coupling index (SCI) cannot take missing samples", negative=False
@@ -325,16 +325,15 @@ def _per_window(amp: xr.DataArray, values, starts) -> xr.DataArray:
     )
 
 
-def signal_to_noise(amp: xr.DataArray, window_length=10 * units.s) -> xr.DataArray:
-    """Mean over standard deviation of each channel's intensity per window, per
-    wavelength: (channel, wavelength, time), `time` each window's start.
-
-    Per window rather than over the whole recording, where Homer's rule of thumb of 2
-    passes almost anything: snr() asks for 20 in most windows.
-    """
-    data, fs = _plain(amp)
-    values = arrays.signal_to_noise(data.values, fs, _seconds(window_length))
-    return _per_window(amp, values, _starts(amp, window_length))
+def signal_to_noise(amp: xr.DataArray) -> xr.DataArray:
+    """Mean over standard deviation of each channel's intensity over the whole recording,
+    per wavelength: (channel, wavelength); cedalion's snr (arrays.signal_to_noise)."""
+    data, _ = _plain(amp)
+    return xr.DataArray(
+        arrays.signal_to_noise(data.values),
+        dims=("channel", "wavelength"),
+        coords={"channel": amp.channel.values, "wavelength": amp.wavelength.values},
+    )
 
 
 def coefficient_of_variation(amp: xr.DataArray, window_length=30 * units.s) -> xr.DataArray:
@@ -377,7 +376,7 @@ def peak_spectral_power(amp: xr.DataArray, window_length=5 * units.s, pairs="mea
     scalp_coupling it compares a pair of wavelengths, so it is computed for every
     pair and combined the same way (pairs="mean", "min", "max" or one pair such as
     (810, 850)); like it, it needs amp without missing samples. `time` is each
-    window's start.
+    window's start; the windows are cedalion's (arrays.coupling_windows).
     """
     require_usable(amp, "The peak spectral power (PSP) cannot take missing samples", negative=False)
     return _over_pairs(arrays.peak_spectral_power, amp, window_length, pairs)
@@ -385,36 +384,37 @@ def peak_spectral_power(amp: xr.DataArray, window_length=5 * units.s, pairs="mea
 
 def windowed(amp: xr.DataArray, method: str, arguments: dict) -> xr.DataArray:
     """A quality step's measure as the step computes it from its arguments (the step's, as
-    its record holds them; threshold and max_fraction unused): per window for snr, cv (per
+    its record holds them; threshold and max_fraction unused): per window for cv (per
     wavelength too), sci and psp, time each window's start (s); per channel and wavelength
-    for cardiac."""
+    for snr and cardiac."""
     a = arguments
     if method == "cardiac":
         return cardiac_power(amp, a["band"])
     if method in ("sci", "psp"):
         measure = scalp_coupling if method == "sci" else peak_spectral_power
         return measure(amp, a["window_length"], a["pairs"])
-    if method in ("snr", "cv"):
-        measure = signal_to_noise if method == "snr" else coefficient_of_variation
-        return measure(amp, a["window_length"])
+    if method == "snr":
+        return signal_to_noise(amp)
+    if method == "cv":
+        return coefficient_of_variation(amp, a["window_length"])
     raise ValueError(f'method: "snr", "cv", "cardiac", "sci" or "psp", not {method!r}')
 
 
 def failing(values: xr.DataArray, method: str, threshold: float) -> xr.DataArray:
-    """Where a quality step's measure (windowed) fails it, True: snr, psp and cardiac below
-    the threshold, cv above it, sci at or below it (a window without a value fails); the
-    rule is arrays.failing."""
+    """Where a quality step's measure (windowed) fails it, True: sci, psp and snr at or
+    below the threshold, as cedalion's masks (a value that is not a number fails), cardiac
+    below it, cv above it; the rule is arrays.failing."""
     return arrays.failing(values, method, threshold)
 
 
 def failing_windows(amp: xr.DataArray, method: str, arguments: dict):
     """The windows each channel fails in a windowed quality step, as that step judges a
     window: (channel, time) True where it fails, time each window's start (s), and the
-    window length (s). snr and cv per wavelength (channel, wavelength, time), since the step
+    window length (s). cv per wavelength (channel, wavelength, time), since the step
     drops a channel when one wavelength alone fails too often (see failing). `arguments`
     are the step's, as its record holds them."""
-    if method not in ("snr", "cv", "sci", "psp"):
-        raise ValueError(f'method: "snr", "cv", "sci" or "psp", not {method!r}')
+    if method not in ("cv", "sci", "psp"):
+        raise ValueError(f'method: "cv", "sci" or "psp", not {method!r}')
     length = arguments["window_length"]
     bad = failing(windowed(amp, method, arguments), method, arguments["threshold"])
     seconds = float(length.to(units.s).magnitude) if hasattr(length, "to") else float(length)
@@ -453,53 +453,52 @@ def flat_channels(amp: xr.DataArray, min_cv: float = arrays.SANITY["flat_cv"]) -
     return xr.DataArray(arrays.flat(std, cv, min_cv).any(axis=1), coords={"channel": raw.channel})
 
 
-def motion_windows(od: xr.DataArray) -> xr.DataArray:
-    """(channel, time) True where cedalion's id_motion finds motion in the optical density
-    at either wavelength, with MOTION_WINDOWS' settings: the samples tddr(local=True)
-    repairs."""
-    w = MOTION_WINDOWS
-    found = cedalion.sigproc.quality.id_motion(
-        od,
-        w["t_motion_s"] * units.s,
-        w["t_mask_s"] * units.s,
-        w["stdev_thresh"],
-        w["amp_thresh"],
+def _per_series(od: xr.DataArray):
+    """od as (time, channel, wavelength) numbers, and its sampling rate as cedalion
+    takes it (1 / the mean step)."""
+    raw = od.pint.dequantify().transpose("time", "channel", "wavelength")
+    return raw, 1 / float(np.diff(raw.time.values).mean())
+
+
+def tddr(od: xr.DataArray) -> xr.DataArray:
+    """od motion-corrected by TDDR on every channel (arrays.tddr; cedalion's tddr, the
+    reference implementation, exactly)."""
+    raw, fs = _per_series(od)
+    return (
+        raw.copy(data=arrays.tddr(raw.values, fs)).transpose(*od.dims).pint.quantify(od.pint.units)
     )
-    return (found == cedalion.sigproc.quality.TAINTED).any("wavelength")
+
+
+def motion_windows(od: xr.DataArray) -> xr.DataArray:
+    """(channel, time) True where Homer's detector (arrays.motion_windows, as cedalion's
+    id_motion) finds motion in the optical density at either wavelength, with
+    MOTION_WINDOWS' settings: the samples tddr(local=True) repairs."""
+    raw, fs = _per_series(od)
+    found = arrays.motion_windows(raw.values, fs).any(axis=2)
+    return xr.DataArray(found.T, coords={"channel": raw.channel, "time": raw.time})
 
 
 def repaired_inside(od: xr.DataArray, repaired: xr.DataArray, inside: xr.DataArray):
     """`od` with `repaired`'s sample-to-sample changes where `inside` (channel, time) is
-    True and its own elsewhere, added up again from od's first sample: a jump inside is
-    removed as the repair removes it, with the level shift it left; every change outside
-    stays as measured, so where a window ends before a jump is back, the rest of its return
-    stays too: a level shift. Used by tddr(local=True), repaired = TDDR's whole-channel
-    repair."""
-    raw = od.pint.dequantify().transpose("channel", "wavelength", "time")
+    True and its own elsewhere (arrays.repaired_inside), both wavelengths alike. Used by
+    tddr(local=True), repaired = TDDR's whole-channel repair."""
+    raw = od.pint.dequantify().transpose("time", "channel", "wavelength")
     fixed = repaired.pint.dequantify().transpose(*raw.dims).sel(channel=raw.channel)
-    # a change, sample t-1 to t, is inside when sample t is (both wavelengths alike)
-    take = inside.sel(channel=raw.channel).transpose("channel", "time").values[:, None, 1:]
-    change = np.where(take, np.diff(fixed.values), np.diff(raw.values))
-    start = raw.values[..., :1]
-    values = np.concatenate([start, start + np.cumsum(change, axis=-1)], axis=-1)
+    take = inside.sel(channel=raw.channel).transpose("time", "channel").values[..., None]
+    values = arrays.repaired_inside(raw.values, fixed.values, take)
     print(
-        f"TDDR's repair kept inside the motion windows only: {take.mean():.1%} of the samples,"
-        f" in {int(take.any(axis=(1, 2)).sum())} of {raw.sizes['channel']} channel(s)"
+        f"TDDR's repair kept inside the motion windows only: {take[1:].mean():.1%} of the "
+        f"samples, in {int(take[1:].any(axis=(0, 2)).sum())} of {raw.sizes['channel']} channel(s)"
     )
     return raw.copy(data=values).transpose(*od.dims).pint.quantify(od.pint.units)
 
 
-def snr_prune(
-    amp: xr.DataArray, min_snr: float = 20, window_length=10 * units.s, max_fraction: float = 0.3
-) -> xr.DataArray:
-    """Amplitude without the channels whose SNR (signal_to_noise) is below `min_snr` in
-    more than `max_fraction` of the windows, at any wavelength."""
-    failing = (signal_to_noise(amp, window_length) < min_snr).mean("time") > max_fraction
+def snr_prune(amp: xr.DataArray, min_snr: float = arrays.THRESHOLDS["snr"]) -> xr.DataArray:
+    """Amplitude without the channels whose SNR over the recording (signal_to_noise) is
+    `min_snr` or below at any wavelength, as cedalion's snr mask."""
+    failing = arrays.failing(signal_to_noise(amp), "snr", min_snr)
     bad = amp.channel.values[failing.any("wavelength").values]
-    print(
-        f"dropped {listed(bad)}, with an SNR below {min_snr:g} in more than "
-        f"{max_fraction:.0%} of {window_length:~P} windows at a wavelength"
-    )
+    print(f"dropped {listed(bad)}, with an SNR of {min_snr:g} or below at a wavelength")
     return amp.drop_sel(channel=bad)
 
 
@@ -543,16 +542,16 @@ def psp_prune(
     max_fraction: float = 0.25,
     pairs="mean",
 ) -> xr.DataArray:
-    """Amplitude without the channels whose peak spectral power is below `min_psp` in
-    more than `max_fraction` of the windows.
+    """Amplitude without the channels whose peak spectral power is `min_psp` or below
+    (as cedalion's psp mask) in more than `max_fraction` of the windows.
 
     Not "in any window" as for the SCI: the heartbeat's power dips below 0.1 now and
     then in almost every channel, so that rule would drop them all.
     """
     psp = peak_spectral_power(amp, window_length, pairs)
-    bad = amp.channel.values[((psp < min_psp).mean("time") > max_fraction).values]
+    bad = amp.channel.values[((~(psp > min_psp)).mean("time") > max_fraction).values]
     print(
-        f"dropped {listed(bad)}, with a PSP ({pairs_text(pairs)}) below "
+        f"dropped {listed(bad)}, with a PSP ({pairs_text(pairs)}) at or below "
         f"{min_psp:g} in more than {max_fraction:.0%} of {window_length:~P} windows"
     )
     return amp.drop_sel(channel=bad)

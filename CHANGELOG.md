@@ -21,10 +21,13 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   `coefficient_of_variation`, `cardiac_power`, with the rule (`failing`, `fails`) and the
   default `THRESHOLDS` and `MAX_FRACTION` the pipeline's steps take theirs from. SCI and PSP
   take a `band`, so a platform can pass one estimated per recording.
-- SCI and PSP are optopro's own now, no longer cedalion's: the same maths (the recording
-  filtered once, then windowed), but the windows start at the first sample, so the first is
-  measured rather than copied from the second. Values move by a few thousandths; on the
-  tutorial recording no channel's verdict changes. SNR, CV and cardiac power are unchanged.
+- SCI, PSP and SNR are optopro's own numpy now and give cedalion's numbers exactly (tested).
+  SCI and PSP take cedalion's windows, ceil(5 s x the sampling rate) samples each, but
+  leave out cedalion's first, which holds sample 0 alone (SCI inf, PSP near 0); they fail
+  at or below the threshold, as cedalion's masks. SNR is cedalion's: mean over standard
+  deviation over the whole recording, one value per channel and wavelength, failing at or
+  below the threshold, now 2 (Homer's and cedalion's); `snr()` loses `window_length` and
+  `max_fraction`. CV and cardiac power are unchanged.
 - `cardiac_band(od, fs, use)` in `arrays`: the cardiac band of one recording, estimated from
   every usable channel's pulse (flattened spectrum, harmonic guard, Gaussian peak fits, the
   median across channels, at least `min_bandwidth_hz` = 0.3 Hz wide, the 0.5-2.5 Hz band as
@@ -38,6 +41,10 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   only drifts counts as flat; and `interpolate_samples` drops a channel at the limits too
   (an unusable stretch of exactly `max_gap_s`, or exactly `max_fraction` unusable), as the
   platform always did. No change on the tutorial recording.
+- Motion in `arrays` too: `tddr(od, fs)`, `motion_windows(od, fs)` (Homer's detector, as
+  cedalion's `id_motion`, with the defaults in `MOTION_WINDOWS`) and `repaired_inside`. The
+  `tddr` step and `motion_windows` in `processing` wrap them, so motion needs nothing of
+  cedalion; cedalion's numbers exactly on the tutorial recording.
 
 ## 0.2.0
 

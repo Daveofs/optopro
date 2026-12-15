@@ -9,7 +9,6 @@ import xarray as xr
 from optopro import _cedalion as cedalion
 import optopro._cedalion.nirs  # noqa: F401  (makes cedalion.nirs reachable)
 import optopro._cedalion.sigproc.frequency  # noqa: F401  (makes cedalion.sigproc.frequency reachable)
-import optopro._cedalion.sigproc.motion_correct  # noqa: F401  (makes cedalion.sigproc.motion_correct reachable)
 from optopro._cedalion import units
 from optopro._cedalion.dataclasses.recording import Recording
 
@@ -40,6 +39,7 @@ from .processing import (
     judged,
     motion_windows,
     repaired_inside,
+    tddr,
     cardiac_power,
     cardiac_prune,
     coefficient_of_variation,
@@ -64,7 +64,7 @@ from .params import Params
 from ..plots.scheme import themed
 
 
-WINDOWED = ("snr", "cv", "sci", "psp")  # the quality steps that judge windows
+WINDOWED = ("cv", "sci", "psp")  # the quality steps that judge windows
 
 
 class fNIRSPro(Pipeline):
@@ -259,17 +259,13 @@ class fNIRSPro(Pipeline):
             self._note(max_fraction=max_fraction)
         return interpolate_samples(self.amp, nan, negative, max_gap_s, max_fraction)
 
-    @step("amp", "optopro.signal_to_noise (mean / std per window)", "optopro")
-    def snr(
-        self,
-        threshold: float = THRESHOLDS["snr"],
-        window_length=10 * units.s,
-        max_fraction: float = MAX_FRACTION,
-    ) -> "fNIRSPro":
-        """Drop the channels whose signal-to-noise ratio is below `threshold` in more than
-        `max_fraction` of the windows, each `window_length` long, at any wavelength (see
-        quality)."""
-        return snr_prune(self.amp, threshold, window_length, max_fraction)
+    @step(
+        "amp", "optopro.signal_to_noise (cedalion's snr: mean / std over the recording)", "optopro"
+    )
+    def snr(self, threshold: float = THRESHOLDS["snr"]) -> "fNIRSPro":
+        """Drop the channels whose signal-to-noise ratio over the whole recording is
+        `threshold` or below at any wavelength, as cedalion's snr (see quality)."""
+        return snr_prune(self.amp, threshold)
 
     @step("amp", "optopro.coefficient_of_variation (scipy.signal.detrend)", ["optopro", "scipy"])
     def cv(
@@ -316,7 +312,7 @@ class fNIRSPro(Pipeline):
         window_length=5 * units.s,
         pairs="mean",
     ) -> "fNIRSPro":
-        """Drop the channels whose peak spectral power is below `threshold` in more than
+        """Drop the channels whose peak spectral power is `threshold` or below in more than
         `max_fraction` of the windows, each `window_length` long (see quality).
 
         pairs: how the wavelength pairs' values are combined: "mean", "min" (the worst
@@ -330,24 +326,24 @@ class fNIRSPro(Pipeline):
     @step(
         "od",
         lambda a: (
-            "cedalion.sigproc.motion_correct.tddr"
-            + (", inside cedalion.sigproc.quality.id_motion's windows" if a["local"] else "")
+            "optopro.tddr (cedalion's, the reference implementation)"
+            + (", inside Homer's motion windows (optopro.motion_windows)" if a["local"] else "")
         ),
-        "cedalion",
+        "optopro",
     )
     def tddr(self, local: bool = False) -> "fNIRSPro":
         """Motion-correct od (temporal derivative distribution repair).
 
         TDDR repairs every sample, so a slow response shrinks along with the motion.
         local=True, experimental: TDDR's sample-to-sample changes only inside the motion
-        windows cedalion's id_motion finds (constants.MOTION_WINDOWS, see motion_windows), the
+        windows Homer's detector finds (cedalion's id_motion) (constants.MOTION_WINDOWS, see motion_windows), the
         measured ones elsewhere. Where the signal is still moving when a window ends (a spike
         not yet back), the rest of that movement stays: each such window can leave a level
         shift, and over a recording they add up (tutorial_fNIRSPro shows it beside TDDR).
 
             o.tddr(local=True)
         """
-        fixed = cedalion.sigproc.motion_correct.tddr(self.od)
+        fixed = tddr(self.od)
         return repaired_inside(self.od, fixed, motion_windows(self.od)) if local else fixed
 
     @step("od", "optopro.extras.blissard_correct (port of BLISSARD)", ["optopro", "numpy"])
@@ -806,13 +802,13 @@ class fNIRSPro(Pipeline):
 
             o.quality()          # one row per channel: the median window of each, at
                                  # the worst wavelength where it is per wavelength
-            o.quality("snr")     # per channel, wavelength and 10 s window
+            o.quality("snr")     # per channel and wavelength, over the recording
             o.quality("cv")      # per channel, wavelength and 30 s window
             o.quality("cardiac") # per channel and wavelength
             o.quality("sci")     # per channel and 5 s window, (channel, time)
             o.quality("psp")
 
-        - SNR: mean over standard deviation of the intensity, per window.
+        - SNR: mean over standard deviation of the intensity, over the recording (cedalion's).
         - CV: the detrended intensity's standard deviation over its mean, per window.
         - cardiac: the share of the power in the heartbeat band, 0.5-2.5 Hz.
         - SCI, scalp coupling index: how alike the heartbeat is at every wavelength.
@@ -840,10 +836,7 @@ class fNIRSPro(Pipeline):
         psp = peak_spectral_power(self.amp, window_length, pairs)
         table = pd.DataFrame(
             {
-                "SNR (median window)": signal_to_noise(self.amp)
-                .median("time")
-                .min("wavelength")
-                .to_series(),
+                "SNR": signal_to_noise(self.amp).min("wavelength").to_series(),
                 "CV (median window)": coefficient_of_variation(self.amp)
                 .median("time")
                 .max("wavelength")
