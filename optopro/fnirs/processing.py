@@ -9,7 +9,6 @@ import itertools
 import numpy as np
 import pandas as pd
 import xarray as xr
-from scipy.optimize import nnls
 
 from optopro import _cedalion as cedalion
 import optopro._cedalion.nirs  # noqa: F401  (makes cedalion.nirs reachable)
@@ -621,27 +620,30 @@ def short_channel_regression(conc, short_channels, long_channels) -> xr.DataArra
     Every short channel is offered to a non-negative least squares fit, so a long
     channel draws on whichever scalp references actually resemble it instead of a
     single nearest neighbour. Non-negativity keeps the fit from inventing an
-    anti-correlated 'scalp' component to soak up cortical signal.
+    anti-correlated 'scalp' component to soak up cortical signal. On plain arrays:
+    arrays.short_channel_regression.
     """
-    short_data = conc.sel(channel=short_channels).pint.dequantify()
-    short_data = short_data - short_data.mean("time")  # scalp reference, demeaned
-    long_data = conc.sel(channel=long_channels).pint.dequantify()
-
+    data = (
+        conc.pint.dequantify()
+        .sel(channel=list(short_channels) + list(long_channels))
+        .transpose("time", "channel", "chromo")
+    )
+    short = np.arange(data.sizes["channel"]) < len(short_channels)
+    values, share, used = arrays.short_channel_regression(data.values, short)
     corrected = conc.pint.dequantify().copy()
-    removed = xr.zeros_like(long_data.isel(time=0), dtype=float)  # (chromo, channel)
-    active = xr.zeros_like(removed)  # how many short channels were used
-
-    for chromo in conc.chromo.values:
-        A = short_data.sel(chromo=chromo).transpose("time", "channel").values  # (time, n_short)
-        for channel in long_channels:
-            y = long_data.sel(chromo=chromo, channel=channel).values
-            y0 = y - y.mean()
-            weights, _ = nnls(A, y0)  # one non-negative weight per short channel
-            fit = A @ weights
-
-            corrected.loc[dict(chromo=chromo, channel=channel)] = y - fit
-            removed.loc[dict(chromo=chromo, channel=channel)] = 1 - np.var(y0 - fit) / np.var(y0)
-            active.loc[dict(chromo=chromo, channel=channel)] = int((weights > 0).sum())
+    corrected.loc[dict(channel=list(long_channels))] = (
+        data.copy(data=values).sel(channel=list(long_channels)).transpose(*corrected.dims)
+    )
+    removed = xr.DataArray(
+        share[~short].T,
+        dims=("chromo", "channel"),
+        coords={"chromo": data.chromo, "channel": list(long_channels)},
+    )
+    active = xr.DataArray(
+        used[~short].T,
+        dims=("chromo", "channel"),
+        coords={"chromo": data.chromo, "channel": list(long_channels)},
+    )
 
     for c in removed.chromo.values:
         print(

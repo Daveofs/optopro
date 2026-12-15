@@ -12,6 +12,8 @@ except for their import lines, the name of the data package and the unit definit
 and `cedalion.math.ar_model.bic_arfit`, and `optopro/fnirs/regressors.py` from its
 `cedalion.models.glm.design_matrix.drift_cosine_regressors` and `hrf_extract_regressors`
 and `cedalion.dataclasses.get_spatial_dimension`, <https://github.com/ibs-lab/cedalion>.
+`tests/cedalion_ar_irls.py`, the reference of a test, is those two functions of
+cedalion's development version, unchanged but for their imports.
 `optopro/_cedalion/sim/` is cedalion's `cedalion.sim.synthetic_artifact` and, of
 `cedalion.sim.synthetic_hrf`, the function `build_spatial_activation` alone (imports changed).
 

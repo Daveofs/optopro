@@ -455,3 +455,112 @@ def glm_cleaned(conc_long: xr.DataArray, results, design) -> xr.DataArray:
         .assign_coords(time=data.time)
     )
     return data - nuisance
+
+
+def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str = "gaussian"):
+    """arrays.glm: the pipeline's filter(suggest_filter), glm() and statistics(beta=True)
+    on plain arrays, labelled here and unlabelled again (see arrays.glm)."""
+    from .block import block_durations
+    from .processing import freq_filter
+
+    tasks, short = list(tasks), np.asarray(short, dtype=bool)
+    names = [f"c{i}" for i in range(conc.shape[1])]
+    data = xr.DataArray(
+        np.transpose(np.asarray(conc, dtype=float), (2, 1, 0)),
+        dims=("chromo", "channel", "time"),
+        coords={
+            "chromo": ["HbO", "HbR"],
+            "channel": names,
+            "time": np.asarray(time, dtype=float),
+            "samples": ("time", np.arange(len(time))),
+        },
+    )
+    data.time.attrs["units"] = "s"
+    data = data.pint.quantify("micromolar")
+    stim = pd.DataFrame(
+        [(float(o), float(d), 1.0, str(c)) for o, d, c in events],
+        columns=["onset", "duration", "value", "trial_type"],
+    )
+    task_stim = stim[stim["trial_type"].isin(tasks)]
+    _, rest_s = design_timing(stim, tasks)
+    after_s, baseline_s = min(12.0, rest_s), min(5.0, rest_s)
+    highpass = design_highpass(stim, tasks)
+    passed = int(highpass * 1e5) / 1e5  # suggest_filter's rounding, so it stays below
+    if scalp not in ("regressor", "scr", None):
+        raise ValueError(f'scalp: "regressor", "scr" or None, not {scalp!r}')
+    filtered = freq_filter(data, passed, 0.0)
+    if scalp == "scr":
+        from .arrays import short_channel_regression
+
+        bare = filtered.pint.dequantify()
+        values = bare.transpose("time", "channel", "chromo").values
+        corrected, _, _ = short_channel_regression(values, short)
+        filtered = bare.copy(data=np.transpose(corrected, (2, 1, 0))).pint.quantify("micromolar")
+    long = [n for n, s in zip(names, short) if not s]
+    _, results, design, basis = glm_hrf(
+        filtered,
+        [n for n, s in zip(names, short) if s],
+        long,
+        task_stim,
+        basis=response_basis(task_stim, shape, 2.0, after_s),
+        return_fit=True,
+        scalp=scalp == "regressor",
+        drift_hz=highpass / 2,
+    )
+    fit = fit_arrays(results)
+    blocks = block_durations(stim, tasks)
+
+    def plain(a, *dims):
+        return np.asarray(a.transpose(*dims).values, dtype=float)
+
+    shape_ = (len(tasks), len(long), 2)
+    value, se, df = np.empty(shape_), np.empty(shape_), np.empty(shape_)
+    contrast = np.full((3, len(tasks)) + shape_, np.nan)
+    for i, task in enumerate(tasks):
+        found = glm_block_contrast(fit, design, stim, task, blocks, before_s=baseline_s)
+        value[i], se[i], df[i] = (plain(a.sel(channel=long), "channel", "chromo") for a in found)
+        for j, other in enumerate(tasks[i + 1 :], i + 1):
+            found = glm_block_contrast(fit, design, stim, task, blocks, other, baseline_s)
+            v, s, d = (plain(a.sel(channel=long), "channel", "chromo") for a in found)
+            contrast[:, i, j] = v, s, d
+            contrast[:, j, i] = -v, s, d
+
+    response, response_se = glm_response(
+        fit, design, basis, filtered, stim, tasks, blocks, 2.0, after_s
+    )
+    measured, _ = block_average(
+        glm_cleaned(filtered.sel(channel=long), fit, design),
+        stim,
+        tasks,
+        long,
+        blocks,
+        2.0,
+        after_s,
+        verbose=False,
+    )
+    response, response_se, measured = xr.align(
+        response,
+        response_se,
+        measured.pint.dequantify() if hasattr(measured, "pint") else measured,
+        join="outer",
+    )
+    order = ("trial_type", "reltime", "channel", "chromo")
+    picked = dict(trial_type=tasks, channel=long, chromo=["HbO", "HbR"])
+    return dict(
+        long=np.flatnonzero(~short),
+        value=value,
+        se=se,
+        df=df,
+        contrast_value=contrast[0],
+        contrast_se=contrast[1],
+        contrast_df=contrast[2],
+        reltime=np.asarray(response.reltime.values, dtype=float),
+        model=plain(response.sel(picked), *order),
+        model_se=plain(response_se.sel(picked), *order),
+        measured=plain(measured.sel(picked), *order),
+        highpass_hz=passed,
+        drift_hz=highpass / 2,
+        after_s=after_s,
+        baseline_s=baseline_s,
+        blocks=blocks,
+    )

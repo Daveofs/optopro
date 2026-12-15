@@ -404,3 +404,60 @@ def fails(values, method: str, threshold: float, max_fraction: float = MAX_FRACT
     """Per-window values (window, ...) to a verdict (...): True where more than
     `max_fraction` of the windows fail (see failing)."""
     return failing(np.asarray(values), method, threshold).mean(axis=0) > max_fraction
+
+
+def short_channel_regression(conc: np.ndarray, short: np.ndarray):
+    """The scalp signal regressed out of each long channel of conc (time, channel, chromo):
+    every short channel, demeaned, is offered to a non-negative least squares fit of the
+    demeaned long channel, and the fit is subtracted (optopro's SCR; cedalion has none).
+    short: True per short channel; those are returned unchanged. Returns (corrected,
+    removed, active): removed, the share of each long channel's variance taken out, and
+    active, how many short channels it drew on, each (channel, chromo), NaN and 0 on the
+    short channels."""
+    from scipy.optimize import nnls
+
+    short = np.asarray(short, dtype=bool)
+    corrected = np.array(conc, dtype=float)
+    removed = np.full(conc.shape[1:], np.nan)
+    active = np.zeros(conc.shape[1:], dtype=int)
+    for k in range(conc.shape[2]):
+        scalp = conc[:, short, k]
+        scalp = scalp - scalp.mean(axis=0)
+        for c in np.flatnonzero(~short):
+            y = conc[:, c, k]
+            y0 = y - y.mean()
+            weights, _ = nnls(scalp, y0)
+            fit = scalp @ weights
+            corrected[:, c, k] = y - fit
+            removed[c, k] = 1 - np.var(y0 - fit) / np.var(y0)
+            active[c, k] = int((weights > 0).sum())
+    return corrected, removed, active
+
+
+def glm(conc, time, events, short, tasks, scalp: str | None = "regressor", shape: str = "gaussian"):
+    """optopro's GLM on plain arrays: the same as the pipeline's
+    o.filter("conc", o.suggest_filter(tasks)).glm(tasks), then statistics(beta=True); with
+    scalp="scr", o.filter("conc", o.suggest_filter(tasks)).scr().glm(tasks).
+
+    conc: (time, channel, chromo) HbO and HbR in µM, not yet high-passed: the GLM
+        high-passes it itself, with the design's high-pass (design_highpass).
+    events: (onset_s, duration_s, condition) rows, every block of the recording.
+    short: True per short channel.
+    scalp: how the scalp signal is removed: "regressor", the average of the short
+        channels as a regressor; "scr", short_channel_regression after the high-pass,
+        then no regressor; None, not at all.
+    tasks: the conditions to model; the rest is the baseline.
+    shape: the response's shape, "gaussian" (learnt from the data) or "gamma".
+
+    Returns a dict of numpy arrays over the long channels (`long`, their indices):
+    value, se, df (task, channel, chromo): each task's block value, the fitted
+    response's mean from 3 s after the onset to 3 s after the block minus the baseline
+    before, in µM, its standard error and degrees of freedom; contrast_value, _se, _df
+    (task, task, channel, chromo): the first task minus the second, NaN on the diagonal;
+    reltime and model, model_se, measured (task, reltime, channel, chromo): the fitted
+    response block-averaged, ±1 standard error, beside the data block-averaged minus
+    the drift and scalp the fit estimated (NaN past a task's own window); and the
+    settings it chose: highpass_hz, drift_hz, after_s, baseline_s, blocks (s per task)."""
+    from .glm import glm_arrays
+
+    return glm_arrays(conc, time, events, short, tasks, scalp, shape)

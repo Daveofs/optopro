@@ -668,6 +668,76 @@ def test_freq_filter_as_cedalion():
         np.testing.assert_array_equal(arrays.freq_filter(plain.values, fs, fmin, fmax), expected)
 
 
+def test_glm_on_arrays_as_the_pipeline():
+    """arrays.glm gives the pipeline's filter(suggest_filter), glm() and
+    statistics(beta=True) exactly: block values, contrasts and the response curves; and
+    arrays.short_channel_regression gives scr()'s."""
+    from optopro.fnirs import arrays
+    from optopro.fnirs.block import block_durations
+    from optopro.fnirs.processing import split_channels
+
+    o = fNIRSPro(read_snirf(DATA / "fnirs/finger_tapping_1.snirf")[0], Params(subject_age=30))
+    o.interpolate()
+    tasks = ["Tap left", "Tap right"]
+    short, long = split_channels(o.conc, o.geo3d, o.params.short_range, o.params.long_range)
+    channels = list(short) + list(long)
+    conc = o.conc.pint.dequantify().sel(channel=channels).transpose("time", "channel", "chromo")
+    stim = o.rec.stim
+    events = list(zip(stim["onset"], stim["duration"], stim["trial_type"]))
+    is_short = np.arange(len(channels)) < len(short)
+
+    corrected, _, _ = arrays.short_channel_regression(conc.values, is_short)
+    scr = o.copy().scr().conc.pint.dequantify().sel(channel=channels)
+    np.testing.assert_array_equal(corrected, scr.transpose("time", "channel", "chromo").values)
+
+    for scalp in ("regressor", "scr"):
+        got = arrays.glm(conc.values, conc.time.values, events, is_short, tasks, scalp)
+        g = o.copy().filter("conc", o.suggest_filter(tasks))
+        (g.scr() if scalp == "scr" else g).glm(tasks)
+        names = [str(c) for c in long]
+        for i, task in enumerate(tasks):
+            for k, chromo in enumerate(("HbO", "HbR")):
+                expected = g._beta_values(task, None, None, chromo, None)
+                for a, e in zip((got["value"], got["se"], got["df"]), expected):
+                    np.testing.assert_array_equal(a[i, :, k], e[names].values)
+                expected = g._beta_values(task, tasks[1 - i], None, chromo, None)
+                for a, e in zip(("value", "se", "df"), expected):
+                    np.testing.assert_array_equal(
+                        got[f"contrast_{a}"][i, 1 - i, :, k], e[names].values
+                    )
+        blocks = block_durations(stim, tasks)
+        model, model_se = g._measured.curves(g, tasks, blocks, 2.0, g._after_s)
+        picked = dict(trial_type=tasks, channel=list(long))
+        order = ("trial_type", "reltime", "channel", "chromo")
+        np.testing.assert_array_equal(got["model"], model.sel(picked).transpose(*order).values)
+        np.testing.assert_array_equal(
+            got["model_se"], model_se.sel(picked).transpose(*order).values
+        )
+
+
+def test_ar_irls_as_cedalion(tapping_glm):
+    """ar_irls, the GLM's fast AR-IRLS, gives cedalion's ar_irls_GLM (its development
+    version, cedalion_ar_irls.py) to within 1e-8 of each fit's largest weight (1e-12 to
+    4e-10 on the tapping recording), on two channels of the tapping GLM's data and design."""
+    import pandas as pd
+
+    from cedalion_ar_irls import ar_irls_GLM
+    from optopro.fnirs import ar_irls
+
+    model = tapping_glm._measured
+    X = model.design.common
+    for channel in model.fitted.channel.values[:2]:
+        for chromo in ("HbO", "HbR"):
+            y = model.fitted.sel(channel=channel, chromo=chromo).pint.dequantify().values
+            x = pd.DataFrame(
+                X.sel(chromo=chromo).transpose("time", "regressor").values,
+                columns=X.regressor.values,
+            )
+            ours = np.asarray(ar_irls.ar_irls(y, x, 30)[0].params)
+            theirs = np.asarray(ar_irls_GLM(pd.Series(y), x, pmax=30).params)
+            assert np.abs(ours - theirs).max() <= 1e-8 * np.abs(theirs).max()
+
+
 def test_extinction_as_cedalion():
     """arrays reads Prahl's table itself: cedalion's numbers exactly, and no guessing
     beyond the table."""

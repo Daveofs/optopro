@@ -313,7 +313,7 @@ def recovery(
                 [1] * len(on) + [0] * len(off), sign * pd.concat([on["t"], off["t"]])
             )
             if len(on) and len(off)
-            else np.nan,  # auc: written by Claude
+            else np.nan,  # auc
             "active": len(on),
             "quiet": len(off),
         }
@@ -347,8 +347,6 @@ def benchmark(
     scalp change alone, where only false alarms count. A method is a function from the
     injected recording to a processed pipeline; its messages are silenced. The same
     `seed` gives the same injections, so methods benchmarked apart compare case by case.
-
-    Written by Claude (claude-opus-5-5).
     """
     rng = np.random.default_rng(seed)
     distance = _distances(rec, rec["amp"])

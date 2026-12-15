@@ -28,7 +28,10 @@ Kept as in the original, although questionable: the AR order search stops at the
 first order whose BIC is higher than the one before, so a local minimum wins; if
 there is none up to `pmax`, it takes pmax - 1.
 
-Agreement with cedalion: to ~1e-9 wherever the robust fits converge. Where one
+Agreement with cedalion: with its development version's ar_irls_GLM (Tukey's norm, the
+first p samples left out after whitening; cedalion 25.1, vendored, still has Huber's
+norm and keeps them), to ~1e-9 wherever the robust fits converge (tested against a copy
+of it, tests/cedalion_ar_irls.py). Where one
 stops at statsmodels' 50 steps unconverged, as for some channels with tCCA's
 regressors, the two stop at different points of the same slow approach: on the test
 recording up to 0.4% of the largest weight apart, while each is still ~2% from

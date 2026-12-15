@@ -31,6 +31,13 @@ What changed in each release of optopro. The newest first; versions as on PyPI
 - `freq_filter(values, fs, fmin, fmax)` in `arrays`: cedalion's `freq_filter` exactly
   (tested), on numpy: high-pass where `fmax` is 0, low-pass where `fmin` is 0. `bandpass` and
   the `filter` step use it; same result.
+- `glm(conc, time, events, short, tasks)` in `arrays`: the GLM on plain arrays, the same as
+  `filter("conc", suggest_filter(tasks))`, `glm(tasks)` and `statistics(beta=True)` (tested):
+  each task's block value with its standard error and degrees of freedom, task against
+  task, and the response curves, model and data. `short_channel_regression(conc, short)`
+  there too, SCR on plain arrays; `scr()` uses it, same result.
+- The fast AR-IRLS is tested against cedalion's development version of `ar_irls_GLM`
+  (`tests/cedalion_ar_irls.py`), to within 1e-8 of the largest weight.
 - `cardiac_band(od, fs, use)` in `arrays`: the cardiac band of one recording, estimated from
   every usable channel's pulse (flattened spectrum, harmonic guard, Gaussian peak fits, the
   median across channels, at least `min_bandwidth_hz` = 0.3 Hz wide, the 0.5-2.5 Hz band as
