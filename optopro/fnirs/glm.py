@@ -457,7 +457,19 @@ def glm_cleaned(conc_long: xr.DataArray, results, design) -> xr.DataArray:
     return data - nuisance
 
 
-def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str = "gaussian"):
+def glm_arrays(
+    conc,
+    time,
+    events,
+    short,
+    tasks,
+    scalp="regressor",
+    shape: str = "gaussian",
+    before_s: float = 2.0,
+    after_s: float | None = None,
+    spacing_s: float = 2.0,
+    width_s: float | None = None,
+):
     """arrays.glm: the pipeline's filter(suggest_filter), glm() and statistics(beta=True)
     on plain arrays, labelled here and unlabelled again (see arrays.glm)."""
     from .block import block_durations
@@ -483,12 +495,13 @@ def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str =
     )
     task_stim = stim[stim["trial_type"].isin(tasks)]
     _, rest_s = design_timing(stim, tasks)
-    after_s, baseline_s = min(12.0, rest_s), min(5.0, rest_s)
+    resolved_after_s = min(12.0, rest_s) if after_s is None else float(after_s)
+    baseline_s = min(5.0, rest_s)
     highpass = design_highpass(stim, tasks)
     passed = int(highpass * 1e5) / 1e5  # suggest_filter's rounding, so it stays below
     if scalp not in ("regressor", "scr", None):
         raise ValueError(f'scalp: "regressor", "scr" or None, not {scalp!r}')
-    filtered = freq_filter(data, passed, 0.0)
+    filtered = freq_filter(data, passed, 0.0) if passed > 0 else data
     if scalp == "scr":
         from .arrays import short_channel_regression
 
@@ -502,7 +515,7 @@ def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str =
         [n for n, s in zip(names, short) if s],
         long,
         task_stim,
-        basis=response_basis(task_stim, shape, 2.0, after_s),
+        basis=response_basis(task_stim, shape, before_s, resolved_after_s, spacing_s, width_s),
         return_fit=True,
         scalp=scalp == "regressor",
         drift_hz=highpass / 2,
@@ -525,27 +538,38 @@ def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str =
             contrast[:, i, j] = v, s, d
             contrast[:, j, i] = -v, s, d
 
-    response, response_se = glm_response(
-        fit, design, basis, filtered, stim, tasks, blocks, 2.0, after_s
-    )
-    measured, _ = block_average(
-        glm_cleaned(filtered.sel(channel=long), fit, design),
-        stim,
-        tasks,
-        long,
-        blocks,
-        2.0,
-        after_s,
-        verbose=False,
-    )
-    response, response_se, measured = xr.align(
-        response,
-        response_se,
-        measured.pint.dequantify() if hasattr(measured, "pint") else measured,
-        join="outer",
-    )
-    order = ("trial_type", "reltime", "channel", "chromo")
-    picked = dict(trial_type=tasks, channel=long, chromo=["HbO", "HbR"])
+    try:
+        response, response_se = glm_response(
+            fit, design, basis, filtered, stim, tasks, blocks, before_s, resolved_after_s
+        )
+        measured, _ = block_average(
+            glm_cleaned(filtered.sel(channel=long), fit, design),
+            stim,
+            tasks,
+            long,
+            blocks,
+            before_s,
+            resolved_after_s,
+            verbose=False,
+        )
+        response, response_se, measured = xr.align(
+            response,
+            response_se,
+            measured.pint.dequantify() if hasattr(measured, "pint") else measured,
+            join="outer",
+        )
+        order = ("trial_type", "reltime", "channel", "chromo")
+        picked = dict(trial_type=tasks, channel=long, chromo=["HbO", "HbR"])
+        reltime = np.asarray(response.reltime.values, dtype=float)
+        model_values = plain(response.reindex(trial_type=tasks).sel(picked), *order)
+        model_se_values = plain(response_se.reindex(trial_type=tasks).sel(picked), *order)
+        measured_values = plain(measured.reindex(trial_type=tasks).sel(picked), *order)
+    except ValueError as error:
+        if "no condition had a usable block" not in str(error):
+            raise
+        empty_curves = np.empty((len(tasks), 0, len(long), 2), dtype=float)
+        reltime = np.empty(0, dtype=float)
+        model_values = model_se_values = measured_values = empty_curves
     return dict(
         long=np.flatnonzero(~short),
         value=value,
@@ -554,13 +578,14 @@ def glm_arrays(conc, time, events, short, tasks, scalp="regressor", shape: str =
         contrast_value=contrast[0],
         contrast_se=contrast[1],
         contrast_df=contrast[2],
-        reltime=np.asarray(response.reltime.values, dtype=float),
-        model=plain(response.sel(picked), *order),
-        model_se=plain(response_se.sel(picked), *order),
-        measured=plain(measured.sel(picked), *order),
+        reltime=reltime,
+        model=model_values,
+        model_se=model_se_values,
+        measured=measured_values,
         highpass_hz=passed,
         drift_hz=highpass / 2,
-        after_s=after_s,
+        before_s=float(before_s),
+        after_s=resolved_after_s,
         baseline_s=baseline_s,
         blocks=blocks,
     )

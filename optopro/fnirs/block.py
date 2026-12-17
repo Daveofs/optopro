@@ -115,8 +115,12 @@ def block_average(
 
         epochs = epochs - epochs.sel(reltime=epochs.reltime < 0).mean("reltime")
         grouped = epochs.groupby("trial_type")
-        means.append(grouped.mean("epoch").assign_coords(n_blocks=("trial_type", [n_kept])))
-        sds.append(grouped.std("epoch", ddof=1))
+        mean = grouped.mean("epoch").assign_coords(n_blocks=("trial_type", [n_kept]))
+        means.append(mean)
+        if n_kept < 2:
+            sds.append((mean * np.nan).drop_vars("n_blocks"))
+        else:
+            sds.append(grouped.std("epoch", ddof=1))
 
     if not means:
         raise ValueError(
@@ -156,6 +160,8 @@ def block_means(
         during = (t >= onset + start_s) & (t < onset + block_s + end_s)
         if onset - before_s < t[0] or onset + block_s + end_s > t[-1]:
             continue
+        if not before.any() or not during.any():
+            continue
         rows.append(
             np.nanmean(values[..., during], axis=-1) - np.nanmean(values[..., before], axis=-1)
         )
@@ -191,14 +197,15 @@ def block_arrays(conc, time, events, short, tasks, scalp: str | None = "scr"):
     blocks = block_durations(stim, tasks)
 
     # per task, as statistics(beta=False) has them: each block's value, with the
-    # baseline of that task's own rest (_baseline_s)
+    # baseline capped by the design's inter-block rest across all modelled tasks
+    baseline_s = min(5.0, design_timing(stim, tasks)[1])
     per_block = [
         block_means(
             filtered,
             stim,
             t,
             blocks[t],
-            before_s=min(5.0, design_timing(stim, [t])[1]),
+            before_s=baseline_s,
         ).values
         for t in tasks
     ]
@@ -224,18 +231,28 @@ def block_arrays(conc, time, events, short, tasks, scalp: str | None = "scr"):
             )
 
     after_s = BlockAverage.after_s
-    measured, _ = block_average(
-        filtered.pint.quantify("micromolar"),
-        stim,
-        tasks,
-        long,
-        blocks,
-        2.0,
-        after_s,
-        verbose=False,
-    )
-    # reindex: a task without a usable block is left out by block_average, NaN here
-    measured = measured.pint.dequantify().reindex(trial_type=tasks).sel(chromo=["HbO", "HbR"])
+    try:
+        measured, _ = block_average(
+            filtered.pint.quantify("micromolar"),
+            stim,
+            tasks,
+            long,
+            blocks,
+            2.0,
+            after_s,
+            verbose=False,
+        )
+        # reindex: a task without a usable block is left out by block_average, NaN here
+        measured = measured.pint.dequantify().reindex(trial_type=tasks).sel(chromo=["HbO", "HbR"])
+        reltime = np.asarray(measured.reltime.values, dtype=float)
+        measured_values = np.asarray(
+            measured.transpose("trial_type", "reltime", "channel", "chromo").values, dtype=float
+        )
+    except ValueError as error:
+        if "no condition had a usable block" not in str(error):
+            raise
+        reltime = np.empty(0, dtype=float)
+        measured_values = np.empty((len(tasks), 0, len(long), 2), dtype=float)
     return dict(
         long=np.flatnonzero(~short),
         value=value,
@@ -244,10 +261,8 @@ def block_arrays(conc, time, events, short, tasks, scalp: str | None = "scr"):
         contrast_value=contrast[0],
         contrast_se=contrast[1],
         contrast_df=contrast[2],
-        reltime=np.asarray(measured.reltime.values, dtype=float),
-        measured=np.asarray(
-            measured.transpose("trial_type", "reltime", "channel", "chromo").values, dtype=float
-        ),
+        reltime=reltime,
+        measured=measured_values,
         highpass_hz=passed,
         after_s=after_s,
         blocks=blocks,

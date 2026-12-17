@@ -434,7 +434,19 @@ def short_channel_regression(conc: np.ndarray, short: np.ndarray):
     return corrected, removed, active
 
 
-def glm(conc, time, events, short, tasks, scalp: str | None = "regressor", shape: str = "gaussian"):
+def glm(
+    conc,
+    time,
+    events,
+    short,
+    tasks,
+    scalp: str | None = "regressor",
+    shape: str = "gaussian",
+    before_s: float = 2.0,
+    after_s: float | None = None,
+    spacing_s: float = 2.0,
+    width_s: float | None = None,
+):
     """optopro's GLM on plain arrays: the same as the pipeline's
     o.filter("conc", o.suggest_filter(tasks)).glm(tasks), then statistics(beta=True); with
     scalp="scr", o.filter("conc", o.suggest_filter(tasks)).scr().glm(tasks).
@@ -448,6 +460,8 @@ def glm(conc, time, events, short, tasks, scalp: str | None = "regressor", shape
         then no regressor; None, not at all.
     tasks: the conditions to model; the rest is the baseline.
     shape: the response's shape, "gaussian" (learnt from the data) or "gamma".
+    before_s, after_s, spacing_s, width_s: optional timing overrides for the response
+        basis (for "gaussian": pre-onset window, post-block tail, bump spacing, bump width).
 
     Returns a dict of numpy arrays over the long channels (`long`, their indices):
     value, se, df (task, channel, chromo): each task's block value, the fitted
@@ -457,10 +471,22 @@ def glm(conc, time, events, short, tasks, scalp: str | None = "regressor", shape
     reltime and model, model_se, measured (task, reltime, channel, chromo): the fitted
     response block-averaged, ±1 standard error, beside the data block-averaged minus
     the drift and scalp the fit estimated (NaN past a task's own window); and the
-    settings it chose: highpass_hz, drift_hz, after_s, baseline_s, blocks (s per task)."""
+    settings it chose: highpass_hz, drift_hz, before_s, after_s, baseline_s, blocks (s per task)."""
     from .glm import glm_arrays
 
-    return glm_arrays(conc, time, events, short, tasks, scalp, shape)
+    return glm_arrays(
+        conc,
+        time,
+        events,
+        short,
+        tasks,
+        scalp,
+        shape,
+        before_s=before_s,
+        after_s=after_s,
+        spacing_s=spacing_s,
+        width_s=width_s,
+    )
 
 
 def blocks(conc, time, events, short, tasks, scalp: str | None = "scr"):
