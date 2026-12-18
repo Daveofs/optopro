@@ -30,7 +30,7 @@ dependencies = [
     # itself is not listed: it pins some 35 packages to exact versions, which pip would
     # enforce by downgrading them, so the parts used are in optopro/_cedalion.
     "numpy>=1.26",
-    "scipy>=1.13",
+    "scipy>=1.15",
     "pandas>=2.2",
     "xarray>=2024.7",
     "matplotlib>=3.9",

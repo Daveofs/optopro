@@ -10,6 +10,7 @@ import optopro._cedalion.models.glm as glm
 from optopro._cedalion.models.glm.basis_functions import GammaDeriv
 from optopro._cedalion import units
 
+from ..constants import MAX_GAUSSIANS
 from . import ar_irls
 from .block import block_average
 from .regressors import drift_cosine_regressors, hrf_extract_regressors
@@ -110,11 +111,23 @@ def gaussian_basis(
     One bump every `spacing_s`, each `width_s` wide, from `before_s` before the onset
     to `after_s` after the longest block ends. Each bump gets its own weight, so the
     fitted response can take whatever smooth shape the data has: a slow rise, a late
-    peak, an undershoot.
+    peak, an undershoot. More than MAX_GAUSSIANS bumps per condition is refused: the
+    design would outgrow the memory.
     """
+    block_s = float(stim["duration"].max())
+    # GaussianKernels' own count, from the window without the sample it adds at each end
+    window_s = before_s + block_s + after_s
+    count = np.floor((window_s - 6 * width_s) / spacing_s) if spacing_s > 0 else np.inf
+    if count > MAX_GAUSSIANS:
+        raise ValueError(
+            f"The Gaussian basis would need {count:.0f} bumps per condition, more than "
+            f"{MAX_GAUSSIANS}: {before_s:g} s before the onset to {after_s:g} s after a "
+            f"{block_s:g} s block, one every {spacing_s:g} s. Shorten before_s or after_s, "
+            "or widen spacing_s."
+        )
     return glm.GaussianKernels(
         t_pre=before_s * units.s,
-        t_post=(float(stim["duration"].max()) + after_s) * units.s,
+        t_post=(block_s + after_s) * units.s,
         t_delta=spacing_s * units.s,
         t_std=width_s * units.s,
     )

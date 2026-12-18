@@ -848,3 +848,24 @@ def test_tddr_and_motion_windows_as_cedalion():
     )
     theirs = (found == quality.TAINTED).transpose(*od.dims).values
     np.testing.assert_array_equal(arrays.motion_windows(od.values, fs), theirs)
+
+
+def test_gaussian_basis_refuses_a_basis_that_outgrows_memory():
+    """A window of hours once took the GLM to tens of GB; it is refused before any design,
+    while a long block at the default spacing still fits."""
+    import pandas as pd
+    import pytest
+
+    from optopro.fnirs.glm import gaussian_basis
+
+    def stim(duration):
+        return pd.DataFrame(
+            {"onset": [10.0], "duration": [duration], "value": [1.0], "trial_type": ["A"]}
+        )
+
+    gaussian_basis(stim(30), after_s=12)  # (2 + 30 + 12 - 6 * 2) / 2 = 16 bumps
+    gaussian_basis(stim(300), after_s=12)  # 151 bumps
+    with pytest.raises(ValueError, match="bumps per condition"):
+        gaussian_basis(stim(30), after_s=100000)
+    with pytest.raises(ValueError, match="bumps per condition"):
+        gaussian_basis(stim(30), spacing_s=0.05)

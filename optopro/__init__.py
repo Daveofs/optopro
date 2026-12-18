@@ -109,7 +109,21 @@ from .plots.figures import (
     plot_response_page,
     plot_stage,
 )
-from .statistics import channel_tests, correlation_tests
+from .statistics import (
+    bonferroni,
+    channel_tests,
+    cochran_q,
+    correlation_tests,
+    crawford_howell,
+    estimate_t_p,
+    fdr_bh,
+    normality,
+    one_sample_t,
+    paired_t,
+    pattern_correlation,
+    welch_estimate_diff,
+    welch_two_sample_t,
+)
 
 # xr.dot goes through opt_einsum when it is installed (Anaconda has it), which fails on
 # pint units: "no implementation found for 'numpy.tensordot'". numpy's einsum handles them.
@@ -169,6 +183,17 @@ __all__ = [
     # statistics
     "channel_tests",
     "correlation_tests",
+    "fdr_bh",
+    "bonferroni",
+    "estimate_t_p",
+    "normality",
+    "welch_estimate_diff",
+    "crawford_howell",
+    "cochran_q",
+    "one_sample_t",
+    "paired_t",
+    "welch_two_sample_t",
+    "pattern_correlation",
     # helpers
     "longest_nan_run",
     "longest_negative_run",

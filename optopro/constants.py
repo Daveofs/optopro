@@ -80,6 +80,10 @@ IMU_SIGNALS = ("ACCEL_X", "ACCEL_Y", "ACCEL_Z", "GYRO_X", "GYRO_Y", "GYRO_Z")
 # the channel's sample-to-sample change, or above amp_thresh, widened by t_mask_s on each side)
 MOTION_WINDOWS = dict(t_motion_s=0.5, t_mask_s=1.0, stdev_thresh=7.0, amp_thresh=5.0)
 
+# the most Gaussian bumps the GLM's basis may give one condition (gaussian_basis): each is
+# a column of the design over the whole recording, so a window of hours ran out of memory
+MAX_GAUSSIANS = 300
+
 SPATIAL_DIMENSIONS = ["channel", "vertex", "parcel", "voxel"]
 
 

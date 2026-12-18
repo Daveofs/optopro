@@ -406,30 +406,50 @@ def fails(values, method: str, threshold: float, max_fraction: float = MAX_FRACT
     return failing(np.asarray(values), method, threshold).mean(axis=0) > max_fraction
 
 
-def short_channel_regression(conc: np.ndarray, short: np.ndarray):
+def short_channel_regression(
+    conc: np.ndarray,
+    short: np.ndarray,
+    *,
+    fs: float | None = None,
+    highpass_hz: float = 0.0,
+    filter_order: int = 4,
+):
     """The scalp signal regressed out of each long channel of conc (time, channel, chromo):
     every short channel, demeaned, is offered to a non-negative least squares fit of the
     demeaned long channel, and the fit is subtracted (optopro's SCR; cedalion has none).
+    When `highpass_hz > 0` (which needs `fs`, in Hz), NNLS weights are fitted on high-passed
+    traces (`freq_filter`) so slow drift does not bias the scalp weights, and the raw demeaned
+    short channels weighted by those weights are subtracted from `conc` without altering
+    low-frequency baseline content.
     short: True per short channel; those are returned unchanged. Returns (corrected,
     removed, active): removed, the share of each long channel's variance taken out, and
     active, how many short channels it drew on, each (channel, chromo), NaN and 0 on the
-    short channels."""
+    short channels. With a high-pass, removed is the share of the high-passed variance, so
+    it is not comparable with removed at highpass_hz=0."""
     from scipy.optimize import nnls
 
+    if highpass_hz > 0 and fs is None:
+        raise ValueError("highpass_hz needs fs, the sampling rate in Hz.")
     short = np.asarray(short, dtype=bool)
     corrected = np.array(conc, dtype=float)
     removed = np.full(conc.shape[1:], np.nan)
     active = np.zeros(conc.shape[1:], dtype=int)
+    fit_src = (
+        freq_filter(corrected, fs, highpass_hz, 0.0, filter_order) if highpass_hz > 0 else corrected
+    )
     for k in range(conc.shape[2]):
-        scalp = conc[:, short, k]
-        scalp = scalp - scalp.mean(axis=0)
+        scalp_fit = fit_src[:, short, k]
+        scalp_fit = scalp_fit - scalp_fit.mean(axis=0)
+        scalp_raw = corrected[:, short, k]
+        scalp_raw = scalp_raw - scalp_raw.mean(axis=0)
         for c in np.flatnonzero(~short):
-            y = conc[:, c, k]
-            y0 = y - y.mean()
-            weights, _ = nnls(scalp, y0)
-            fit = scalp @ weights
-            corrected[:, c, k] = y - fit
-            removed[c, k] = 1 - np.var(y0 - fit) / np.var(y0)
+            y_fit = fit_src[:, c, k]
+            y_fit0 = y_fit - y_fit.mean()
+            weights, _ = nnls(scalp_fit, y_fit0)
+            fit = scalp_fit @ weights
+            var_y = float(np.var(y_fit0))
+            corrected[:, c, k] = corrected[:, c, k] - scalp_raw @ weights
+            removed[c, k] = 1.0 - float(np.var(y_fit0 - fit)) / var_y if var_y > 0.0 else 0.0
             active[c, k] = int((weights > 0).sum())
     return corrected, removed, active
 

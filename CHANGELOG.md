@@ -62,6 +62,20 @@ What changed in each release of optopro. The newest first; versions as on PyPI
   cedalion's `id_motion`, with the defaults in `MOTION_WINDOWS`) and `repaired_inside`. The
   `tddr` step and `motion_windows` in `processing` wrap them, so motion needs nothing of
   cedalion; cedalion's numbers exactly on the tutorial recording.
+- `arrays.glm` accepts optional Gaussian basis timing overrides (`before_s`, `after_s`,
+  `spacing_s`, `width_s`), plus edge-case guards for single-block tasks and non-overlapping
+  events in `arrays.glm` and `arrays.blocks`.
+- `arrays.short_channel_regression` accepts optional `fs` and `highpass_hz` so NNLS weights
+  can be fitted on high-passed traces while subtracting from raw traces; `highpass_hz`
+  without `fs` is refused.
+- `optopro.statistics` exposes plain-array statistical primitives (`fdr_bh`, `bonferroni`,
+  `estimate_t_p`, `normality`, `welch_estimate_diff`, `crawford_howell`, `cochran_q`,
+  `one_sample_t`, `paired_t`, `welch_two_sample_t`, `pattern_correlation`) so platform
+  statistics share one implementation with `optopro`. `fdr_bh` is statsmodels'
+  Benjamini-Hochberg, and the channel tables' q goes through it.
+- `gaussian_basis` refuses a basis of more than `MAX_GAUSSIANS` (300) bumps per condition,
+  which would outgrow the memory (an `after_s` of 100000 s took the GLM to tens of GB).
+- scipy 1.15 or newer (`normality` seeds its test with `rng=`).
 
 ## 0.2.0
 
